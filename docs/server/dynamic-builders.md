@@ -86,6 +86,11 @@ export class ResourceLoader implements OnModuleInit {
 | `name` | `string` | Yes | Resource name |
 | `description` | `string` | No | Resource description |
 | `mimeType` | `string` | No | MIME type |
+| `title` | `string` | No | Human-readable display title |
+| `size` | `number` | No | Size of the raw content in bytes, when known |
+| `annotations` | `ContentAnnotations` | No | `audience`, `priority` and `lastModified` hints |
+| `icons` | `Icon[]` | No | Icons for UI display |
+| `_meta` | `Record<string, unknown>` | No | Opaque metadata |
 | `handler` | `(uri: URL, ctx) => Promise<ResourceReadResult \| string \| unknown>` | Yes | Resource handler |
 
 ### Unregistering

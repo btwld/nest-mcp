@@ -56,6 +56,7 @@ transportOptions: {
     oauth: {
       enabled: true,
       bindSessionToUser: true,        // default true
+      scopeChallenge: true,           // default: on unless global `guards` are configured
     },
   },
 },
@@ -65,6 +66,7 @@ transportOptions: {
 |--------|------|---------|-------------|
 | `enabled` | `boolean` | — | Activates the gate |
 | `bindSessionToUser` | `boolean` | `true` | Bind each session to the principal that initialized it |
+| `scopeChallenge` | `boolean` | on, unless global `guards` are set | Answer a `tools/call` that lacks the tool's `@Scopes` with `403` and an `insufficient_scope` challenge (see below) |
 
 Everything else — the verifier, the advertised metadata, optional-auth mode
 (`required: false`), and required scopes — is configured on
@@ -93,11 +95,29 @@ stateful servers never start rejecting requests; set
 `bindSessionToUser: false` to opt out. The verified identity is surfaced to
 handlers and guards as `ctx.authInfo`.
 
+**Scope step-up.** When a `tools/call` targets a tool whose `@Scopes` the
+token does not carry, the server answers at the HTTP level so the client can
+re-authorize with the missing scopes and retry:
+
+```
+HTTP/1.1 403 Forbidden
+WWW-Authenticate: Bearer error="insufficient_scope", error_description="Tool 'write-note' requires scopes: notes:write", scope="notes:write", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+```
+
+`scope` lists the endpoint-wide `requiredScopes` plus the tool's scopes. The
+check uses the scopes of the verified token, so it is on by default only when
+no global `guards` are configured — a guard may assign the caller scopes that
+differ from the token's. Set `scopeChallenge` explicitly to override. When it
+is off (and for calls it does not cover, such as roles or custom guards) a
+missing permission is reported in-band as a tool error. To inspect the
+request before the response starts, a body that no upstream parser has parsed
+is read by the transport (up to 4 MiB) when at least one tool declares scopes.
+
 ### DNS-Rebinding Protection
 
-`allowedHosts`, `allowedOrigins`, and `enableDnsRebindingProtection` are
-forwarded to the SDK's `StreamableHTTPServerTransport`, which validates the
-`Host`/`Origin` headers of every request when protection is enabled:
+`allowedHosts`, `allowedOrigins`, and `enableDnsRebindingProtection` validate
+the `Host`/`Origin` headers of every request when protection is enabled, and
+answer `403` otherwise:
 
 ```typescript
 transportOptions: {
@@ -108,6 +128,20 @@ transportOptions: {
   },
 },
 ```
+
+Protection is **off by default**, because browser-based clients served from
+another origin (including local inspector tools) would otherwise be rejected.
+Turn it on for any server a browser can reach:
+
+- `allowedHosts` is compared with the exact `Host` header, port included
+  (`localhost:3000`, not `localhost`).
+- A request without an `Origin` header (non-browser clients) is accepted;
+  one with an `Origin` must match `allowedOrigins`.
+- Servers meant for local use should also listen on the loopback interface
+  only: `app.listen(3000, '127.0.0.1')`.
+
+The same three options exist on the SSE transport, where they cover both the
+event stream and the message endpoint.
 
 ### Controller Guards and Decorators
 
@@ -214,7 +248,11 @@ McpModule.forRoot({
 | `endpoint` | `string` | `'/sse'` | SSE connection endpoint |
 | `messagesEndpoint` | `string` | `'/messages'` | JSON-RPC message endpoint |
 | `pingInterval` | `number` | `30000` | Ping interval in ms (0 to disable) |
-| `oauth` | `{ enabled: boolean }` | — | Apply `McpBearerGuard` to both SSE endpoints (see [auth.md](./auth.md)) |
+| `enableDnsRebindingProtection` | `boolean` | `false` | Validate `Host`/`Origin` on the event stream and the message endpoint (see [DNS-Rebinding Protection](#dns-rebinding-protection)) |
+| `allowedHosts` | `string[]` | — | `Host` header values accepted when protection is enabled |
+| `allowedOrigins` | `string[]` | — | `Origin` header values accepted when protection is enabled |
+| `oauth.enabled` | `boolean` | — | Apply `McpBearerGuard` to both SSE endpoints (see [auth.md](./auth.md)) |
+| `oauth.bindSessionToUser` | `boolean` | `true` | Only the principal that opened an SSE session may post messages to it; others get `403` |
 
 ### Endpoints
 

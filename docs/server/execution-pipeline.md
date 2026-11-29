@@ -139,7 +139,8 @@ The execution context is created per-session by `McpContextFactory` and carries:
 | `reportProgress` | `(progress) => Promise<void>` | Report execution progress |
 | `streamContent` | `(content) => Promise<void>` | Stream incremental tool output |
 | `elicit` | `(params) => Promise<ElicitResult>` | Request user input during execution |
-| `createMessage` | `(params) => Promise<McpSamplingResult>` | LLM sampling via the client |
+| `createMessage` | `(params) => Promise<McpSamplingResult>` | LLM sampling via the client. Pass `tools` / `toolChoice` to let the model call tools (needs the client's `sampling.tools` capability); the result may then carry `tool_use` blocks |
+| `listRoots` | `() => Promise<McpRoot[]>` | The roots (directories or files) the client exposes; rejects when the client has no `roots` capability |
 | `notifyResourceUpdated` | `(uri) => Promise<void>` | Notify subscribers of resource changes |
 | `log` | `{ debug, info, warn, error }` | Structured logging (also sends to client) |
 

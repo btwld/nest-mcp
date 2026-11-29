@@ -97,6 +97,36 @@ breaking changes to the public API within 1.x.
 - Dynamic builders accept `title`, `icons` and `_meta` (plus `execution` for tools and raw
   `arguments` for prompts).
 
+### Authorization and transport hardening
+
+- **Scope step-up**: a `tools/call` whose token lacks the tool's `@Scopes` is answered with
+  HTTP `403` and a `WWW-Authenticate: Bearer error="insufficient_scope"` challenge naming the
+  scopes to request, so clients can re-authorize and retry. On by default with
+  `streamableHttp.oauth.enabled`, unless global `guards` are configured; `oauth.scopeChallenge`
+  overrides. Previously the call failed in-band with no way for the client to step up.
+- **SSE session binding**: with `sse.oauth.enabled`, only the principal that opened an SSE
+  session may post messages to it (`403` otherwise); `sse.oauth.bindSessionToUser: false` opts
+  out.
+- **SSE DNS-rebinding protection**: `sse.enableDnsRebindingProtection`, `allowedHosts` and
+  `allowedOrigins` validate `Host`/`Origin` on both the event stream and the message endpoint.
+
+### Sampling, roots and resource metadata
+
+- `ctx.createMessage` accepts `tools` and `toolChoice`; the result may then carry `tool_use`
+  blocks, and follow-up messages may carry `tool_result` blocks. `thisServer` / `allServers`
+  context is only requested from clients that declare `sampling.context`.
+- New `ctx.listRoots()` returns the roots the client exposes.
+- `@Resource` accepts `size` and `annotations`, `@ResourceTemplate` accepts `annotations`, and
+  both are advertised in the resource lists (also for dynamic and proxied resources). Prompt
+  argument `title`s are advertised for dynamic and proxied prompts.
+- Resource handlers may return a `Buffer` / `Uint8Array`, sent as a base64 `blob`; the declared
+  `mimeType` is attached to handler results that are not full `{ contents }` objects.
+- Resource templates using RFC 6570 forms beyond `{var}` and `{?a,b}` (for example `{+path}`)
+  can now be read; they were listed but every read failed.
+- Content types gained the 2025-11-25 fields: `_meta` on content blocks and tool results,
+  `annotations.lastModified`, resource-link `title` / `size` / `icons`, and `resource_link`
+  prompt content.
+
 ### Server features
 
 - **Request-scoped providers**: tools, resources and prompts declared on request- or
