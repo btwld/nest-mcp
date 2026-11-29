@@ -14,7 +14,9 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { MCP_BEARER_TOKEN_VERIFIER } from '../../auth/auth.constants';
+import { MCP_BEARER_TOKEN_VERIFIER, MCP_RESOURCE_SERVER_OPTIONS } from '../../auth/auth.constants';
+import type { McpResourceServerOptions } from '../../auth/interfaces/resource-server-options.interface';
+import { buildResourceMetadataUrl } from '../../auth/utils/resource-url.util';
 import type { BearerTokenVerifier } from '../../auth/verifiers/bearer-verifier.interface';
 import type {
   RegisteredPrompt,
@@ -29,6 +31,7 @@ import { ExecutionPipelineService } from '../../execution/pipeline.service';
 import { createMcpServer } from '../../server/server.factory';
 import { ResourceSubscriptionManager } from '../../subscription/resource-subscription.manager';
 import { TaskManager } from '../../task/task.manager';
+import { readJsonBody } from '../json-body.util';
 import { rawRequestOf, rawResponseOf } from '../raw-http.util';
 import {
   registerHandlers,
@@ -68,6 +71,19 @@ interface HttpResponse {
 const RPC_BAD_REQUEST = -32000;
 const RPC_SESSION_NOT_FOUND = -32001;
 const RPC_INTERNAL_ERROR = -32603;
+const RPC_PARSE_ERROR = -32700;
+
+/** A `tools/call` the caller's token does not carry the scopes for. */
+interface MissingScopes {
+  toolName: string;
+  /** Scopes to request: the endpoint's required scopes plus the tool's. */
+  scopes: string[];
+}
+
+/** RFC 6750 quoted-string: drop characters that would end or escape the value. */
+function quoted(value: string): string {
+  return value.replace(/["\\\r\n]/g, '');
+}
 
 @Injectable()
 export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
@@ -81,6 +97,8 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
   private readonly sessionAuth = new Map<string, { sub?: string; clientId: string }>();
   /** Lazily resolved bearer-token verifier (cached on first successful resolution). */
   private bearerVerifier?: BearerTokenVerifier;
+  /** Lazily resolved resource-server options (scope challenge metadata). */
+  private resourceServerOptions?: McpResourceServerOptions;
   /** Time of the last client request per stateful session (`session.timeout`). */
   private readonly lastActivity = new Map<string, number>();
   private idleSweep?: NodeJS.Timeout;
@@ -302,7 +320,117 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
     return false;
   }
 
-  private async handleStatelessPost(req: unknown, res: unknown, body: unknown): Promise<void> {
+  /**
+   * Whether a `tools/call` that lacks the tool's scopes is answered at the
+   * HTTP level (403 + `insufficient_scope` challenge). Defaults to on unless
+   * global guards are configured: a guard may grant scopes this check, which
+   * only sees the token, cannot know about.
+   */
+  private get scopeChallengeEnabled(): boolean {
+    const oauth = this.oauthOptions;
+    if (!oauth?.enabled) return false;
+    return oauth.scopeChallenge ?? !this.options.guards?.length;
+  }
+
+  private resolveResourceServerOptions(): McpResourceServerOptions | undefined {
+    if (this.resourceServerOptions) return this.resourceServerOptions;
+    try {
+      this.resourceServerOptions = this.moduleRef.get<McpResourceServerOptions>(
+        MCP_RESOURCE_SERVER_OPTIONS,
+        { strict: false },
+      );
+    } catch {
+      // McpAuthModule not imported — no challenge metadata to advertise.
+    }
+    return this.resourceServerOptions;
+  }
+
+  /**
+   * Step-up authorization: when the request calls a tool whose `@Scopes` the
+   * verified token does not carry, answer 403 with a challenge naming the
+   * scopes to request instead of running the call. Returns the body to hand
+   * to the SDK transport, or `undefined` when the request was answered here.
+   *
+   * The body has to be inspected before the transport starts the response,
+   * so when no upstream parser ran it is read from the stream and passed on
+   * as the parsed body.
+   */
+  private async applyScopeChallenge(
+    req: unknown,
+    res: unknown,
+    body: unknown,
+  ): Promise<{ body: unknown } | undefined> {
+    const auth = (req as HttpRequest).auth;
+    if (!auth || !this.scopeChallengeEnabled || !this.hasScopedTools()) return { body };
+
+    let parsed = body;
+    if (parsed === undefined) {
+      const read = await readJsonBody(rawRequestOf(req));
+      if (read.kind === 'skipped') return { body };
+      if (read.kind === 'too-large') {
+        this.sendError(res, 413, RPC_BAD_REQUEST, 'Payload too large');
+        return undefined;
+      }
+      if (read.kind === 'invalid') {
+        this.sendError(res, 400, RPC_PARSE_ERROR, 'Parse error: Invalid JSON');
+        return undefined;
+      }
+      parsed = read.value;
+    }
+
+    const missing = this.findMissingScopes(parsed, auth.scopes ?? []);
+    if (!missing) return { body: parsed };
+
+    this.sendInsufficientScope(res, missing);
+    return undefined;
+  }
+
+  private hasScopedTools(): boolean {
+    return this.registry
+      .getAllTools()
+      .some((tool) => !tool.isPublic && Boolean(tool.requiredScopes?.length));
+  }
+
+  /** The first `tools/call` in the body whose tool requires scopes the token lacks. */
+  private findMissingScopes(body: unknown, granted: string[]): MissingScopes | undefined {
+    const messages = Array.isArray(body) ? body : [body];
+    for (const message of messages) {
+      const call = message as { method?: unknown; params?: { name?: unknown } } | null;
+      if (call?.method !== 'tools/call' || typeof call.params?.name !== 'string') continue;
+
+      const tool = this.registry.getTool(call.params.name);
+      const required = tool?.requiredScopes ?? [];
+      if (!tool || tool.isPublic || required.length === 0) continue;
+      if (required.every((scope) => granted.includes(scope))) continue;
+
+      const endpointScopes = this.resolveResourceServerOptions()?.requiredScopes ?? [];
+      return { toolName: tool.name, scopes: [...new Set([...endpointScopes, ...required])] };
+    }
+    return undefined;
+  }
+
+  private sendInsufficientScope(res: unknown, missing: MissingScopes): void {
+    const description = `Tool '${missing.toolName}' requires scopes: ${missing.scopes.join(' ')}`;
+    const resource = this.resolveResourceServerOptions()?.resource;
+    let challenge = `Bearer error="insufficient_scope", error_description="${quoted(description)}"`;
+    challenge += `, scope="${quoted(missing.scopes.join(' '))}"`;
+    if (resource) {
+      challenge += `, resource_metadata="${buildResourceMetadataUrl(resource)}"`;
+    }
+
+    const resObj = res as HttpResponse;
+    if (resObj.headersSent) return;
+    if (resObj.setHeader) resObj.setHeader('WWW-Authenticate', challenge);
+    else resObj.header?.('WWW-Authenticate', challenge);
+    const body = { error: 'insufficient_scope', error_description: description };
+    resObj.status?.(403).json?.(body) ?? resObj.code?.(403).send?.(body);
+  }
+
+  private async handleStatelessPost(req: unknown, res: unknown, rawBody: unknown): Promise<void> {
+    const checked = await this.applyScopeChallenge(req, res, rawBody);
+    if (!checked) return;
+    const body = checked.body;
+
     const transport = new StreamableHTTPServerTransport(this.buildTransportOptions(true));
 
     const { server } = this.createAndConnectServer(
@@ -328,8 +456,10 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
       // A request for a terminated or unknown session gets 404 — the status
       // that tells clients to re-initialize — without building a server for it.
       const transport = this.resolveSessionTransport(req, res);
-      if (transport) {
-        await transport.handleRequest(rawRequestOf(req), rawResponseOf(res), body);
+      if (!transport) return;
+      const checked = await this.applyScopeChallenge(req, res, body);
+      if (checked) {
+        await transport.handleRequest(rawRequestOf(req), rawResponseOf(res), checked.body);
       }
       return;
     }
