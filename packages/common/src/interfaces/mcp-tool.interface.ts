@@ -121,15 +121,22 @@ export interface ToolCallResult {
   content: ToolContent[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
+  _meta?: Record<string, unknown>;
 }
 
 export interface ResourceLink {
   type: 'resource_link';
   uri: string;
   name: string;
+  /** Human-readable display title (distinct from the machine name). */
+  title?: string;
   description?: string;
   mimeType?: string;
+  /** Size of the raw resource content in bytes, when known. */
+  size?: number;
+  icons?: Icon[];
   annotations?: ContentAnnotations;
+  _meta?: Record<string, unknown>;
 }
 
 export type ToolContent =
@@ -143,6 +150,7 @@ export interface TextContent {
   type: 'text';
   text: string;
   annotations?: ContentAnnotations;
+  _meta?: Record<string, unknown>;
 }
 
 export interface ImageContent {
@@ -150,6 +158,7 @@ export interface ImageContent {
   data: string;
   mimeType: string;
   annotations?: ContentAnnotations;
+  _meta?: Record<string, unknown>;
 }
 
 export interface AudioContent {
@@ -157,6 +166,7 @@ export interface AudioContent {
   data: string;
   mimeType: string;
   annotations?: ContentAnnotations;
+  _meta?: Record<string, unknown>;
 }
 
 export interface EmbeddedResource {
@@ -166,11 +176,18 @@ export interface EmbeddedResource {
     mimeType?: string;
     text?: string;
     blob?: string;
+    _meta?: Record<string, unknown>;
   };
   annotations?: ContentAnnotations;
+  _meta?: Record<string, unknown>;
 }
 
+/** Hints a client can use to decide how to show or use a resource or content block. */
 export interface ContentAnnotations {
+  /** Who the content is intended for. */
   audience?: Array<'user' | 'assistant'>;
+  /** Importance from 0 (least) to 1 (most, effectively required). */
   priority?: number;
+  /** When the content was last modified, as an ISO 8601 timestamp. */
+  lastModified?: string;
 }

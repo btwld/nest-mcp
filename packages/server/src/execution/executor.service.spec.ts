@@ -442,6 +442,52 @@ describe('McpExecutorService', () => {
   // --- listResources ---
 
   describe('listResources', () => {
+    it('includes size and annotations when declared, and omits them otherwise', async () => {
+      const annotations = {
+        audience: ['assistant' as const],
+        priority: 0.5,
+        lastModified: '2026-01-12T15:00:58Z',
+      };
+      registry.registerResource({
+        uri: 'file:///big.bin',
+        name: 'big',
+        size: 1024,
+        annotations,
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResource);
+      registry.registerResource({
+        uri: 'file:///plain.txt',
+        name: 'plain',
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResource);
+
+      const { items } = await executor.listResources();
+      const big = items.find((item) => item.uri === 'file:///big.bin');
+      const plain = items.find((item) => item.uri === 'file:///plain.txt');
+
+      expect(big).toMatchObject({ size: 1024, annotations });
+      expect(plain).not.toHaveProperty('size');
+      expect(plain).not.toHaveProperty('annotations');
+    });
+
+    it('keeps a size of zero', async () => {
+      registry.registerResource({
+        uri: 'file:///empty',
+        name: 'empty',
+        size: 0,
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResource);
+
+      const { items } = await executor.listResources();
+      expect(items[0]).toMatchObject({ size: 0 });
+    });
+
     it('formats resources with required and optional fields', async () => {
       registry.registerResource({
         uri: 'file:///config.json',
@@ -504,6 +550,23 @@ describe('McpExecutorService', () => {
   });
 
   // --- listResourceTemplates ---
+
+  describe('listResourceTemplates annotations', () => {
+    it('includes annotations when declared', async () => {
+      const annotations = { audience: ['user' as const] };
+      registry.registerResourceTemplate({
+        uriTemplate: 'file:///logs/{day}',
+        name: 'logs',
+        annotations,
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResourceTemplate);
+
+      const { items } = await executor.listResourceTemplates();
+      expect(items[0]).toMatchObject({ uriTemplate: 'file:///logs/{day}', annotations });
+    });
+  });
 
   describe('listResourceTemplates', () => {
     it('formats resource templates with required and optional fields', async () => {
@@ -604,13 +667,12 @@ describe('McpExecutorService', () => {
       expect(result).toEqual({ contents: [{ uri: 'file:///users/42', text: 'user data' }] });
     });
 
-    it('throws on resource not found', async () => {
-      await expect(executor.readResource('file:///missing', ctx)).rejects.toThrow(
-        ToolExecutionError,
-      );
-      await expect(executor.readResource('file:///missing', ctx)).rejects.toThrow(
-        'Resource not found',
-      );
+    it('reports a missing resource as Invalid params with the uri', async () => {
+      await expect(executor.readResource('file:///missing', ctx)).rejects.toMatchObject({
+        message: 'Resource not found: file:///missing',
+        code: -32602,
+        data: { uri: 'file:///missing' },
+      });
     });
 
     it('passes through result with contents property', async () => {
@@ -626,6 +688,85 @@ describe('McpExecutorService', () => {
 
       const result = await executor.readResource('file:///x', ctx);
       expect(result).toBe(directResult);
+    });
+
+    it('returns binary results as a base64 blob with the declared mime type', async () => {
+      registry.registerResource({
+        uri: 'file:///logo.png',
+        name: 'logo',
+        mimeType: 'image/png',
+        methodName: 'getLogo',
+        target: Object,
+        instance: { getLogo: vi.fn().mockResolvedValue(Buffer.from([0x89, 0x50, 0x4e, 0x47])) },
+      } as RegisteredResource);
+
+      const result = await executor.readResource('file:///logo.png', ctx);
+      expect(result).toEqual({
+        contents: [{ uri: 'file:///logo.png', mimeType: 'image/png', blob: 'iVBORw==' }],
+      });
+    });
+
+    it('attaches the declared mime type to text results', async () => {
+      registry.registerResource({
+        uri: 'file:///notes.md',
+        name: 'notes',
+        mimeType: 'text/markdown',
+        methodName: 'getNotes',
+        target: Object,
+        instance: { getNotes: vi.fn().mockResolvedValue('# Notes') },
+      } as RegisteredResource);
+
+      const result = await executor.readResource('file:///notes.md', ctx);
+      expect(result).toEqual({
+        contents: [{ uri: 'file:///notes.md', mimeType: 'text/markdown', text: '# Notes' }],
+      });
+    });
+
+    it('uses the variables matched by the SDK for templates the built-in matcher cannot parse', async () => {
+      const handler = vi.fn().mockResolvedValue('file body');
+      registry.resourceTemplates.set('repo://files/{+path}', {
+        uriTemplate: 'repo://files/{+path}',
+        name: 'repo-file',
+        methodName: 'read',
+        target: Object,
+        instance: { read: handler },
+      } as RegisteredResourceTemplate);
+
+      const result = await executor.readResource('repo://files/src/main.ts', ctx, {
+        uriTemplate: 'repo://files/{+path}',
+        variables: { path: 'src/main.ts', tags: ['a', 'b'] },
+      });
+
+      expect(handler).toHaveBeenCalledWith(
+        expect.any(URL),
+        { path: 'src/main.ts', tags: 'a,b' },
+        ctx,
+      );
+      expect(result.contents[0]?.text).toBe('file body');
+    });
+
+    it('prefers the built-in matcher, and ignores an SDK match for another template', async () => {
+      const handler = vi.fn().mockResolvedValue('user data');
+      registry.resourceTemplates.set('file:///users/{userId}', {
+        uriTemplate: 'file:///users/{userId}',
+        name: 'user',
+        methodName: 'getUser',
+        target: Object,
+        instance: { getUser: handler },
+      } as RegisteredResourceTemplate);
+
+      await executor.readResource('file:///users/42', ctx, {
+        uriTemplate: 'file:///users/{userId}',
+        variables: { userId: 'from-sdk' },
+      });
+      expect(handler).toHaveBeenCalledWith(expect.any(URL), { userId: '42' }, ctx);
+
+      await expect(
+        executor.readResource('other://thing', ctx, {
+          uriTemplate: 'other://{+rest}',
+          variables: { rest: 'thing' },
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
     });
 
     it('serializes non-string/non-contents results to JSON', async () => {
@@ -842,22 +983,40 @@ describe('McpExecutorService', () => {
       expect(result.values).toEqual([]);
     });
 
-    it('returns empty for unknown prompt', async () => {
-      const result = await executor.complete({
-        ref: { type: 'ref/prompt', name: 'nonexistent' },
-        argument: { name: 'arg', value: 'val' },
-      });
-
-      expect(result.values).toEqual([]);
+    it('rejects completion for an unknown prompt with Invalid params', async () => {
+      await expect(
+        executor.complete({
+          ref: { type: 'ref/prompt', name: 'nonexistent' },
+          argument: { name: 'arg', value: 'val' },
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
     });
 
     it('returns empty for resource completion without custom handler', async () => {
+      registry.registerResourceTemplate({
+        uriTemplate: 'file:///{path}',
+        name: 'files',
+        description: 'Files',
+        methodName: 'read',
+        target: Object,
+        instance: {},
+      } as RegisteredResourceTemplate);
+
       const result = await executor.complete({
         ref: { type: 'ref/resource', uri: 'file:///{path}' },
         argument: { name: 'path', value: '/sr' },
       });
 
       expect(result.values).toEqual([]);
+    });
+
+    it('rejects completion for an unknown resource template with Invalid params', async () => {
+      await expect(
+        executor.complete({
+          ref: { type: 'ref/resource', uri: 'missing:///{id}' },
+          argument: { name: 'id', value: '' },
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
     });
 
     it('caps values at 100 and sets hasMore', async () => {
@@ -990,6 +1149,204 @@ describe('McpExecutorService', () => {
       const third = await customExecutor.listTools(second.nextCursor);
       expect(third.items).toHaveLength(1);
       expect(third.nextCursor).toBeUndefined();
+    });
+  });
+
+  // --- request-scoped provider resolution ---
+
+  describe('scoped provider resolution', () => {
+    class ScopedTool {
+      greet(args: Record<string, unknown>) {
+        return `hello ${args.name}`;
+      }
+    }
+
+    function makeScopedExecutor(moduleRef?: {
+      resolve: ReturnType<typeof vi.fn>;
+      registerRequestByContextId: ReturnType<typeof vi.fn>;
+    }) {
+      const exec = new McpExecutorService(
+        registry,
+        new McpExceptionFilterRunner(new Reflector()),
+        defaultOptions,
+        moduleRef as unknown as import('@nestjs/core').ModuleRef,
+      );
+      registry.registerTool({
+        name: 'scoped-greet',
+        description: 'Scoped tool',
+        methodName: 'greet',
+        target: ScopedTool,
+        scopedTarget: ScopedTool,
+      } as RegisteredTool);
+      return exec;
+    }
+
+    it('resolves a fresh instance per call via ModuleRef', async () => {
+      const moduleRef = {
+        resolve: vi.fn(async () => new ScopedTool()),
+        registerRequestByContextId: vi.fn(),
+      };
+      const exec = makeScopedExecutor(moduleRef);
+
+      const result = await exec.callTool('scoped-greet', { name: 'ada' }, ctx);
+      expect(result.content).toEqual([{ type: 'text', text: 'hello ada' }]);
+      expect(moduleRef.resolve).toHaveBeenCalledWith(ScopedTool, expect.anything(), {
+        strict: false,
+      });
+
+      await exec.callTool('scoped-greet', { name: 'bob' }, ctx);
+      expect(moduleRef.resolve).toHaveBeenCalledTimes(2);
+    });
+
+    it('registers the request on the context id so @Inject(REQUEST) works', async () => {
+      const moduleRef = {
+        resolve: vi.fn(async () => new ScopedTool()),
+        registerRequestByContextId: vi.fn(),
+      };
+      const exec = makeScopedExecutor(moduleRef);
+      const request = { headers: { 'x-tenant': 'acme' } };
+
+      await exec.callTool('scoped-greet', { name: 'ada' }, mockMcpContext({ request }));
+      expect(moduleRef.registerRequestByContextId).toHaveBeenCalledWith(request, expect.anything());
+    });
+
+    it('does not register a request when the context has none', async () => {
+      const moduleRef = {
+        resolve: vi.fn(async () => new ScopedTool()),
+        registerRequestByContextId: vi.fn(),
+      };
+      const exec = makeScopedExecutor(moduleRef);
+
+      await exec.callTool('scoped-greet', { name: 'ada' }, ctx);
+      expect(moduleRef.registerRequestByContextId).not.toHaveBeenCalled();
+    });
+
+    it('resolves by the injection token when the provider is registered under one', async () => {
+      const moduleRef = {
+        resolve: vi.fn(async () => new ScopedTool()),
+        registerRequestByContextId: vi.fn(),
+      };
+      const exec = makeScopedExecutor(moduleRef);
+      registry.registerTool({
+        name: 'token-greet',
+        description: 'Scoped tool provided under a custom token',
+        methodName: 'greet',
+        target: ScopedTool,
+        scopedTarget: ScopedTool,
+        scopedToken: 'SCOPED_TOOLS',
+      } as RegisteredTool);
+
+      const result = await exec.callTool('token-greet', { name: 'ada' }, ctx);
+      expect(result.content).toEqual([{ type: 'text', text: 'hello ada' }]);
+      expect(moduleRef.resolve).toHaveBeenCalledWith('SCOPED_TOOLS', expect.anything(), {
+        strict: false,
+      });
+    });
+
+    it('registers the request when resolving a scoped completion provider', async () => {
+      class ScopedCompletions {
+        suggest() {
+          return { values: ['acme'] };
+        }
+      }
+      const moduleRef = {
+        resolve: vi.fn(async () => new ScopedCompletions()),
+        registerRequestByContextId: vi.fn(),
+      };
+      const exec = makeScopedExecutor(moduleRef);
+      registry.registerCompletionHandler({
+        refType: 'ref/prompt',
+        refName: 'tenant-prompt',
+        methodName: 'suggest',
+        scopedTarget: ScopedCompletions,
+      });
+      const request = { headers: { 'x-tenant': 'acme' } };
+
+      const result = await exec.complete(
+        {
+          ref: { type: 'ref/prompt', name: 'tenant-prompt' },
+          argument: { name: 'tenant', value: 'a' },
+        },
+        mockMcpContext({ request }),
+      );
+
+      expect(result.values).toEqual(['acme']);
+      expect(moduleRef.registerRequestByContextId).toHaveBeenCalledWith(request, expect.anything());
+    });
+
+    it('throws ToolExecutionError when a scoped tool has no ModuleRef available', async () => {
+      const exec = makeScopedExecutor(undefined);
+
+      await expect(exec.callTool('scoped-greet', { name: 'ada' }, ctx)).rejects.toThrow(
+        ToolExecutionError,
+      );
+    });
+  });
+
+  // --- securitySchemes advertisement ---
+
+  describe('securitySchemes advertisement', () => {
+    function makeAdvertisingExecutor(options: Partial<McpModuleOptions> = {}) {
+      return new McpExecutorService(registry, new McpExceptionFilterRunner(new Reflector()), {
+        ...defaultOptions,
+        advertiseSecuritySchemes: true,
+        ...options,
+      });
+    }
+
+    function registerTool(extra: Partial<RegisteredTool> = {}) {
+      registry.registerTool({
+        name: 'a-tool',
+        description: 'A tool',
+        methodName: 'run',
+        target: Object,
+        instance: { run: vi.fn() },
+        ...extra,
+      } as RegisteredTool);
+    }
+
+    it('does not emit securitySchemes by default', async () => {
+      registerTool({ requiredScopes: ['read:data'] });
+      const result = await executor.listTools();
+      expect(result.items[0]._meta).toBeUndefined();
+    });
+
+    it('emits oauth2 with scopes for tools with @Scopes metadata', async () => {
+      registerTool({ requiredScopes: ['read:data', 'write:data'] });
+      const result = await makeAdvertisingExecutor().listTools();
+      expect(result.items[0]._meta).toEqual({
+        securitySchemes: [{ type: 'oauth2', scopes: ['read:data', 'write:data'] }],
+      });
+    });
+
+    it('emits noauth for public tools', async () => {
+      registerTool({ isPublic: true });
+      const result = await makeAdvertisingExecutor().listTools();
+      expect(result.items[0]._meta).toEqual({ securitySchemes: [{ type: 'noauth' }] });
+    });
+
+    it('emits bare oauth2 for unmarked tools when the module gates requests', async () => {
+      registerTool();
+      const exec = makeAdvertisingExecutor({
+        transportOptions: { streamableHttp: { oauth: { enabled: true } } },
+      });
+      const result = await exec.listTools();
+      expect(result.items[0]._meta).toEqual({ securitySchemes: [{ type: 'oauth2' }] });
+    });
+
+    it('emits noauth for unmarked tools when nothing gates requests', async () => {
+      registerTool();
+      const result = await makeAdvertisingExecutor().listTools();
+      expect(result.items[0]._meta).toEqual({ securitySchemes: [{ type: 'noauth' }] });
+    });
+
+    it('merges securitySchemes into existing _meta', async () => {
+      registerTool({ isPublic: true, _meta: { vendor: 'x' } });
+      const result = await makeAdvertisingExecutor().listTools();
+      expect(result.items[0]._meta).toEqual({
+        vendor: 'x',
+        securitySchemes: [{ type: 'noauth' }],
+      });
     });
   });
 });

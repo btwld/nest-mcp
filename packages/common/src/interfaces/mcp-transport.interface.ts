@@ -55,6 +55,18 @@ export interface StreamableHttpTransportOptions {
     enabled: boolean;
     /** Bind each session to the principal that initialized it. Default true. */
     bindSessionToUser?: boolean;
+    /**
+     * Answer a `tools/call` whose token lacks the tool's `@Scopes` with HTTP
+     * 403 and a `WWW-Authenticate: Bearer error="insufficient_scope"`
+     * challenge naming the scopes to request, so the client can re-authorize
+     * and retry (step-up authorization). When off, the call fails with an
+     * in-band authorization error instead.
+     *
+     * Default: on, unless global `guards` are configured — a guard may assign
+     * the caller scopes that differ from the token's, which this HTTP-level
+     * check cannot see. Set it explicitly to override either way.
+     */
+    scopeChallenge?: boolean;
   };
   /** NestJS guards applied to the generated streamable HTTP controller. */
   controllerGuards?: unknown[];
@@ -66,12 +78,27 @@ export interface SseTransportOptions {
   endpoint?: string;
   messagesEndpoint?: string;
   pingInterval?: number;
+  /** `Host` header values accepted when DNS-rebinding protection is enabled (exact match, port included). */
+  allowedHosts?: string[];
+  /** `Origin` header values accepted when DNS-rebinding protection is enabled. */
+  allowedOrigins?: string[];
+  /**
+   * Validate the `Host` and `Origin` headers of both the SSE connection and
+   * the message POSTs against `allowedHosts` / `allowedOrigins`, answering
+   * 403 otherwise. Off by default.
+   */
+  enableDnsRebindingProtection?: boolean;
   /**
    * Bearer-token gate for the SSE endpoints (applies `McpBearerGuard` to the
    * generated controllers). Configuration lives on `McpAuthModule.forRoot(...)`.
    */
   oauth?: {
     enabled: boolean;
+    /**
+     * Bind each SSE session to the principal that opened it: messages posted
+     * to the session by another principal are answered with 403. Default true.
+     */
+    bindSessionToUser?: boolean;
   };
 }
 

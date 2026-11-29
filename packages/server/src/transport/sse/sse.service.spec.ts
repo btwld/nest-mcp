@@ -394,3 +394,187 @@ describe('SseService parsed-body passthrough', () => {
     expect(handlePostMessage).toHaveBeenCalledWith(req, res, body);
   });
 });
+
+describe('SseService session binding and host/origin validation', () => {
+  type Internals = {
+    transports: Map<string, unknown>;
+    sessionAuth: Map<string, { sub?: string; clientId: string }>;
+  };
+
+  function makeService(sse: Record<string, unknown> = {}) {
+    const service = new SseService(
+      {
+        name: 'test-server',
+        version: '1.0.0',
+        transport: McpTransportType.SSE,
+        transportOptions: { sse },
+      } as never,
+      { events: new EventEmitter() } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const handlePostMessage = vi.fn(async () => {});
+    const internals = service as unknown as Internals;
+    internals.transports.set('sess-1', { handlePostMessage });
+    return { service, internals, handlePostMessage };
+  }
+
+  function makeRes() {
+    const res = {
+      statusCode: undefined as number | undefined,
+      body: undefined as unknown,
+      status(code: number) {
+        res.statusCode = code;
+        return res;
+      },
+      json(body: unknown) {
+        res.body = body;
+      },
+    };
+    return res;
+  }
+
+  function makeReq(auth?: { clientId: string; extra?: { sub?: string } }, headers = {}) {
+    return {
+      url: '/messages?sessionId=sess-1',
+      headers: { host: 'api.example.com', ...headers },
+      body: { jsonrpc: '2.0', method: 'tools/list', id: 1 },
+      auth,
+    };
+  }
+
+  const alice = { clientId: 'client-1', extra: { sub: 'alice' } };
+
+  it('rejects a message from another principal with 403', async () => {
+    const { service, internals, handlePostMessage } = makeService();
+    internals.sessionAuth.set('sess-1', { sub: 'alice', clientId: 'client-1' });
+
+    const res = makeRes();
+    await service.handleMessage(makeReq({ clientId: 'client-1', extra: { sub: 'bob' } }), res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Session does not belong to this principal' },
+      id: null,
+    });
+    expect(handlePostMessage).not.toHaveBeenCalled();
+  });
+
+  it('rejects a different client of the same user and an anonymous caller', async () => {
+    const { service, internals, handlePostMessage } = makeService();
+    internals.sessionAuth.set('sess-1', { sub: 'alice', clientId: 'client-1' });
+
+    const otherClient = makeRes();
+    await service.handleMessage(
+      makeReq({ clientId: 'client-2', extra: { sub: 'alice' } }),
+      otherClient,
+    );
+    expect(otherClient.statusCode).toBe(403);
+
+    const anonymous = makeRes();
+    await service.handleMessage(makeReq(), anonymous);
+    expect(anonymous.statusCode).toBe(403);
+    expect(handlePostMessage).not.toHaveBeenCalled();
+  });
+
+  it('accepts a message from the principal that opened the session', async () => {
+    const { service, internals, handlePostMessage } = makeService();
+    internals.sessionAuth.set('sess-1', { sub: 'alice', clientId: 'client-1' });
+
+    const res = makeRes();
+    await service.handleMessage(makeReq(alice), res);
+
+    expect(res.statusCode).toBeUndefined();
+    expect(handlePostMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts any caller when the session has no recorded principal', async () => {
+    const { service, handlePostMessage } = makeService();
+
+    await service.handleMessage(makeReq(), makeRes());
+
+    expect(handlePostMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a message whose Origin is not allowed with 403', async () => {
+    const { service, handlePostMessage } = makeService({
+      enableDnsRebindingProtection: true,
+      allowedOrigins: ['https://app.example.com'],
+    });
+
+    const res = makeRes();
+    await service.handleMessage(makeReq(undefined, { origin: 'https://evil.test' }), res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toMatchObject({
+      jsonrpc: '2.0',
+      error: { message: 'Invalid Origin header: https://evil.test' },
+    });
+    expect(handlePostMessage).not.toHaveBeenCalled();
+  });
+
+  it('rejects an SSE connection whose Host is not allowed before opening a session', async () => {
+    const { service, internals } = makeService({
+      enableDnsRebindingProtection: true,
+      allowedHosts: ['api.example.com'],
+    });
+
+    const res = makeRes();
+    await service.createConnection({ url: '/sse', headers: { host: 'evil.test' } }, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(internals.transports.size).toBe(1);
+  });
+
+  it('does not validate Host or Origin unless protection is enabled', async () => {
+    const { service, handlePostMessage } = makeService({
+      allowedOrigins: ['https://app.example.com'],
+    });
+
+    await service.handleMessage(makeReq(undefined, { origin: 'https://evil.test' }), makeRes());
+
+    expect(handlePostMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('resolveMessagesPath', () => {
+  const resolve = async () => (await import('./sse.service')).resolveMessagesPath;
+
+  it('returns the messages endpoint unchanged when the request has no prefix', async () => {
+    const fn = await resolve();
+    expect(fn({ originalUrl: '/sse' }, '/sse', '/messages')).toBe('/messages');
+  });
+
+  it('carries the global prefix from the request path into the messages path', async () => {
+    const fn = await resolve();
+    expect(fn({ originalUrl: '/api/sse' }, '/sse', '/messages')).toBe('/api/messages');
+  });
+
+  it('handles nested prefixes and query strings', async () => {
+    const fn = await resolve();
+    expect(fn({ originalUrl: '/api/v2/sse?foo=1' }, '/sse', '/messages')).toBe('/api/v2/messages');
+  });
+
+  it('reads the URL from fastify-style raw requests', async () => {
+    const fn = await resolve();
+    expect(fn({ raw: { url: '/api/sse' } }, '/sse', '/messages')).toBe('/api/messages');
+  });
+
+  it('normalizes endpoints without leading slashes', async () => {
+    const fn = await resolve();
+    expect(fn({ originalUrl: '/api/sse' }, 'sse', 'messages')).toBe('/api/messages');
+  });
+
+  it('falls back to the configured endpoint when the request is unreadable', async () => {
+    const fn = await resolve();
+    expect(fn(undefined, '/sse', '/messages')).toBe('/messages');
+    expect(fn({}, '/sse', 'messages')).toBe('/messages');
+  });
+
+  it('falls back when the request path does not end with the SSE endpoint', async () => {
+    const fn = await resolve();
+    expect(fn({ originalUrl: '/healthz' }, '/sse', '/messages')).toBe('/messages');
+  });
+});

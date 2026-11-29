@@ -9,6 +9,8 @@ export function Resource(options: ResourceOptions): MethodDecorator {
       ...(options.title != null ? { title: options.title } : {}),
       description: options.description,
       mimeType: options.mimeType,
+      ...(options.size != null ? { size: options.size } : {}),
+      ...(options.annotations != null ? { annotations: options.annotations } : {}),
       ...(options.icons != null ? { icons: options.icons } : {}),
       ...('_meta' in options && options._meta != null ? { _meta: options._meta } : {}),
       methodName: String(propertyKey),

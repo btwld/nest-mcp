@@ -2,10 +2,13 @@ import {
   type CompletionRequest,
   type CompletionResult,
   JSON_RPC_INTERNAL_ERROR,
+  JSON_RPC_INVALID_PARAMS,
   MCP_OPTIONS,
+  MCP_URL_ELICITATION_REQUIRED,
   McpError,
   type McpExecutionContext,
   type McpModuleOptions,
+  type McpSecurityScheme,
   type PaginatedResult,
   type PromptGetResult,
   type ResourceReadResult,
@@ -18,10 +21,17 @@ import {
   paginate,
   zodToJsonSchema,
 } from '@nest-mcp/common';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ContextIdFactory, ModuleRef } from '@nestjs/core';
 import { ZodEnum, ZodObject, type ZodType } from 'zod';
 import { McpRegistryService } from '../discovery/registry.service';
-import type { RegisteredTool } from '../discovery/registry.service';
+import type {
+  ProviderBinding,
+  RegisteredPrompt,
+  RegisteredResource,
+  RegisteredResourceTemplate,
+  RegisteredTool,
+} from '../discovery/registry.service';
 import { isPlainRecord } from '../utils/coerce';
 import { type FilterTarget, McpExceptionFilterRunner } from './exception-filter.runner';
 
@@ -67,17 +77,73 @@ function extractStructuredCandidate(result: unknown): Record<string, unknown> | 
   return result;
 }
 
+/** A resource template and the variables the SDK extracted for a URI. */
+export interface ResourceTemplateMatch {
+  uriTemplate: string;
+  variables: Record<string, string | string[]>;
+}
+
+/** Handlers receive string params; a list-valued variable is joined with commas. */
+function flattenTemplateVariables(
+  variables: Record<string, string | string[]>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(variables).map(([name, value]) => [
+      name,
+      Array.isArray(value) ? value.join(',') : value,
+    ]),
+  );
+}
+
 @Injectable()
 export class McpExecutorService {
   private readonly logger = new Logger(McpExecutorService.name);
   private readonly pageSize: number | undefined;
+  private readonly advertiseSecuritySchemes: boolean;
+  private readonly moduleRequiresAuth: boolean;
 
   constructor(
     private readonly registry: McpRegistryService,
     private readonly exceptionFilters: McpExceptionFilterRunner,
     @Inject(MCP_OPTIONS) options: McpModuleOptions,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {
     this.pageSize = options.pagination?.defaultPageSize;
+    this.advertiseSecuritySchemes = options.advertiseSecuritySchemes ?? false;
+    this.moduleRequiresAuth =
+      Boolean(options.guards?.length) ||
+      Boolean(options.transportOptions?.streamableHttp?.oauth?.enabled) ||
+      Boolean(options.transportOptions?.sse?.oauth?.enabled);
+  }
+
+  /**
+   * Resolve the provider object to invoke a capability on. Singleton
+   * providers carry a live `instance` from scan time; request/transient-scoped
+   * providers carry a `scopedTarget` class resolved fresh per call. When the
+   * execution context has an HTTP request, it is registered on the context id
+   * so `@Inject(REQUEST)` works inside scoped providers.
+   */
+  private async resolveBinding(
+    binding: ProviderBinding,
+    label: string,
+    ctx?: McpExecutionContext,
+  ): Promise<Record<string, unknown>> {
+    if (binding.instance) return binding.instance;
+    if (binding.scopedTarget && this.moduleRef) {
+      const contextId = ContextIdFactory.create();
+      if (ctx?.request) {
+        this.moduleRef.registerRequestByContextId(ctx.request, contextId);
+      }
+      return this.moduleRef.resolve(binding.scopedToken ?? binding.scopedTarget, contextId, {
+        strict: false,
+      });
+    }
+    throw new ToolExecutionError(
+      label,
+      binding.scopedTarget
+        ? `Cannot resolve request-scoped provider '${binding.scopedTarget.name}' without a ModuleRef`
+        : `No provider bound for '${label}'`,
+    );
   }
 
   // ---- Tools ----
@@ -92,11 +158,14 @@ export class McpExecutorService {
   buildToolEntries(): ToolListEntry[] {
     return this.registry.getAllTools().map((tool): ToolListEntry => {
       const inputSchema = tool.parameters
-        ? (zodToJsonSchema(tool.parameters) as Record<string, unknown>)
+        ? (zodToJsonSchema(tool.parameters, 'input') as Record<string, unknown>)
         : (tool.inputSchema ?? { type: 'object' });
       const outputSchema = tool.outputSchema
         ? (zodToJsonSchema(tool.outputSchema) as Record<string, unknown>)
         : tool.rawOutputSchema;
+      const meta = this.advertiseSecuritySchemes
+        ? { ...(tool._meta ?? {}), securitySchemes: this.buildSecuritySchemes(tool) }
+        : tool._meta;
       return {
         name: tool.name,
         ...(tool.title != null ? { title: tool.title } : {}),
@@ -106,9 +175,27 @@ export class McpExecutorService {
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
         ...(tool.icons ? { icons: tool.icons } : {}),
         ...(tool.execution ? { execution: tool.execution } : {}),
-        ...(tool._meta ? { _meta: tool._meta } : {}),
+        ...(meta ? { _meta: meta } : {}),
       };
     });
+  }
+
+  /**
+   * Derive the advertised auth requirements for a tool from its `@Public` /
+   * `@Scopes` metadata. `oauth2` without scopes means "any authenticated
+   * caller" and is emitted when the module itself gates requests (guards or
+   * an OAuth-enabled transport) and the tool isn't public.
+   */
+  private buildSecuritySchemes(tool: RegisteredTool): McpSecurityScheme[] {
+    const schemes: McpSecurityScheme[] = [];
+    if (tool.isPublic) schemes.push({ type: 'noauth' });
+    if (tool.requiredScopes?.length) {
+      schemes.push({ type: 'oauth2', scopes: tool.requiredScopes });
+    } else if (this.moduleRequiresAuth && !tool.isPublic) {
+      schemes.push({ type: 'oauth2' });
+    }
+    if (schemes.length === 0) schemes.push({ type: 'noauth' });
+    return schemes;
   }
 
   async listTools(cursor?: string): Promise<PaginatedResult<ToolListEntry>> {
@@ -143,13 +230,19 @@ export class McpExecutorService {
     }
 
     try {
-      const handler = tool.instance[tool.methodName] as
+      const instance = await this.resolveBinding(tool, name, ctx);
+      const handler = instance[tool.methodName] as
         // biome-ignore lint/complexity/noBannedTypes: dynamic method call
         Function;
-      const result = await handler.call(tool.instance, validatedArgs, ctx);
+      const result = await handler.call(instance, validatedArgs, ctx);
       return this.normalizeToolResult(result, tool);
     } catch (error) {
       if (error instanceof ToolExecutionError || error instanceof ValidationError) {
+        throw error;
+      }
+      // "URL elicitation required" is a protocol-level signal for the client,
+      // not a tool failure — let it through untouched.
+      if ((error as { code?: unknown } | null)?.code === MCP_URL_ELICITATION_REQUIRED) {
         throw error;
       }
       const err = error instanceof Error ? error : new Error(String(error));
@@ -228,42 +321,90 @@ export class McpExecutorService {
 
   // ---- Resources ----
 
-  async listResources(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
-    const all = this.registry.getAllResources().map((r) => ({
+  /** Shape a registered resource as a `resources/list` entry. */
+  toResourceEntry(r: RegisteredResource): Record<string, unknown> {
+    return {
       uri: r.uri,
       name: r.name,
       ...(r.title != null ? { title: r.title } : {}),
       ...(r.description ? { description: r.description } : {}),
       ...(r.mimeType ? { mimeType: r.mimeType } : {}),
+      ...(r.size != null ? { size: r.size } : {}),
+      ...(r.annotations ? { annotations: r.annotations } : {}),
       ...(r.icons ? { icons: r.icons } : {}),
       ...(r._meta ? { _meta: r._meta } : {}),
-    }));
-    return paginate(all, cursor, this.pageSize);
+    };
   }
 
-  async listResourceTemplates(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
-    const all = this.registry.getAllResourceTemplates().map((t) => ({
+  /** Shape a registered resource template as a `resources/templates/list` entry. */
+  toResourceTemplateEntry(t: RegisteredResourceTemplate): Record<string, unknown> {
+    return {
       uriTemplate: t.uriTemplate,
       name: t.name,
       ...(t.title != null ? { title: t.title } : {}),
       ...(t.description ? { description: t.description } : {}),
       ...(t.mimeType ? { mimeType: t.mimeType } : {}),
+      ...(t.annotations ? { annotations: t.annotations } : {}),
       ...(t.icons ? { icons: t.icons } : {}),
       ...(t._meta ? { _meta: t._meta } : {}),
-    }));
+    };
+  }
+
+  /**
+   * Shape a registered prompt as a `prompts/list` entry. Raw `arguments`
+   * (prompts without a Zod schema of their own) are advertised as given;
+   * otherwise the arguments are derived from the Zod `parameters`.
+   */
+  toPromptEntry(p: RegisteredPrompt): Record<string, unknown> {
+    const args =
+      p.arguments ??
+      (p.parameters
+        ? extractZodDescriptions(p.parameters).map((arg) => ({
+            name: arg.name,
+            description: arg.description,
+            required: arg.required,
+          }))
+        : undefined);
+    return {
+      name: p.name,
+      ...(p.title != null ? { title: p.title } : {}),
+      description: p.description,
+      ...(args ? { arguments: args } : {}),
+      ...(p.icons ? { icons: p.icons } : {}),
+      ...(p._meta ? { _meta: p._meta } : {}),
+    };
+  }
+
+  async listResources(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
+    const all = this.registry.getAllResources().map((r) => this.toResourceEntry(r));
     return paginate(all, cursor, this.pageSize);
   }
 
-  async readResource(uri: string, ctx: McpExecutionContext): Promise<ResourceReadResult> {
+  async listResourceTemplates(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
+    const all = this.registry.getAllResourceTemplates().map((t) => this.toResourceTemplateEntry(t));
+    return paginate(all, cursor, this.pageSize);
+  }
+
+  /**
+   * Read a resource. `sdkMatch` carries the template and variables the SDK
+   * already matched for this URI; it is used for templates whose expression
+   * forms the built-in matcher does not parse (`{+path}`, `{/segments}`, …).
+   */
+  async readResource(
+    uri: string,
+    ctx: McpExecutionContext,
+    sdkMatch?: ResourceTemplateMatch,
+  ): Promise<ResourceReadResult> {
     // Try exact match first
     const resource = this.registry.getResource(uri);
     if (resource) {
       try {
-        const handler = resource.instance[resource.methodName] as
+        const instance = await this.resolveBinding(resource, uri, ctx);
+        const handler = instance[resource.methodName] as
           // biome-ignore lint/complexity/noBannedTypes: dynamic method call
           Function;
-        const result = await handler.call(resource.instance, new URL(uri), ctx);
-        return this.normalizeResourceResult(result, uri);
+        const result = await handler.call(instance, new URL(uri), ctx);
+        return this.normalizeResourceResult(result, uri, resource.mimeType);
       } catch (error) {
         throw this.processCapabilityError(error, resource, ctx);
       }
@@ -271,21 +412,26 @@ export class McpExecutorService {
 
     // Try template match
     for (const template of this.registry.getAllResourceTemplates()) {
-      const match = matchUriTemplate(template.uriTemplate, uri);
+      const match =
+        matchUriTemplate(template.uriTemplate, uri) ??
+        (sdkMatch?.uriTemplate === template.uriTemplate
+          ? { params: flattenTemplateVariables(sdkMatch.variables) }
+          : null);
       if (match) {
         try {
-          const handler = template.instance[template.methodName] as
+          const instance = await this.resolveBinding(template, uri, ctx);
+          const handler = instance[template.methodName] as
             // biome-ignore lint/complexity/noBannedTypes: dynamic method call
             Function;
-          const result = await handler.call(template.instance, new URL(uri), match.params, ctx);
-          return this.normalizeResourceResult(result, uri);
+          const result = await handler.call(instance, new URL(uri), match.params, ctx);
+          return this.normalizeResourceResult(result, uri, template.mimeType);
         } catch (error) {
           throw this.processCapabilityError(error, template, ctx);
         }
       }
     }
 
-    throw new ToolExecutionError('resources/read', `Resource not found: ${uri}`);
+    throw new McpError(`Resource not found: ${uri}`, JSON_RPC_INVALID_PARAMS, { uri });
   }
 
   /**
@@ -304,39 +450,41 @@ export class McpExecutorService {
     return this.applyExceptionFilters(err, info, ctx) ?? err;
   }
 
-  private normalizeResourceResult(result: unknown, uri: string): ResourceReadResult {
+  /**
+   * Coerce a resource handler's return value into `resources/read` contents.
+   * A full `{ contents }` result is passed through. Otherwise a string becomes
+   * text, binary data (`Buffer` / `Uint8Array`) becomes a base64 `blob`, and
+   * anything else is serialized as JSON text; the declared `mimeType` is
+   * attached in each of those cases.
+   */
+  private normalizeResourceResult(
+    result: unknown,
+    uri: string,
+    mimeType?: string,
+  ): ResourceReadResult {
     if (result && typeof result === 'object' && 'contents' in (result as Record<string, unknown>)) {
       return result as ResourceReadResult;
     }
 
+    const base = { uri, ...(mimeType ? { mimeType } : {}) };
+
     if (typeof result === 'string') {
-      return { contents: [{ uri, text: result }] };
+      return { contents: [{ ...base, text: result }] };
+    }
+
+    if (result instanceof Uint8Array) {
+      return { contents: [{ ...base, blob: Buffer.from(result).toString('base64') }] };
     }
 
     return {
-      contents: [{ uri, text: JSON.stringify(result) }],
+      contents: [{ ...base, text: JSON.stringify(result) }],
     };
   }
 
   // ---- Prompts ----
 
   async listPrompts(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
-    const all = this.registry.getAllPrompts().map((p) => ({
-      name: p.name,
-      ...(p.title != null ? { title: p.title } : {}),
-      description: p.description,
-      ...(p.parameters
-        ? {
-            arguments: extractZodDescriptions(p.parameters).map((arg) => ({
-              name: arg.name,
-              description: arg.description,
-              required: arg.required,
-            })),
-          }
-        : {}),
-      ...(p.icons ? { icons: p.icons } : {}),
-      ...(p._meta ? { _meta: p._meta } : {}),
-    }));
+    const all = this.registry.getAllPrompts().map((p) => this.toPromptEntry(p));
     return paginate(all, cursor, this.pageSize);
   }
 
@@ -356,10 +504,11 @@ export class McpExecutorService {
 
     let result: unknown;
     try {
-      const handler = prompt.instance[prompt.methodName] as
+      const instance = await this.resolveBinding(prompt, name, ctx);
+      const handler = instance[prompt.methodName] as
         // biome-ignore lint/complexity/noBannedTypes: dynamic method call
         Function;
-      result = await handler.call(prompt.instance, validatedArgs, ctx);
+      result = await handler.call(instance, validatedArgs, ctx);
     } catch (error) {
       throw this.processCapabilityError(error, prompt, ctx);
     }
@@ -373,16 +522,17 @@ export class McpExecutorService {
 
   // ---- Completions ----
 
-  async complete(request: CompletionRequest): Promise<CompletionResult> {
+  async complete(request: CompletionRequest, ctx?: McpExecutionContext): Promise<CompletionResult> {
     const refName = request.ref.type === 'ref/prompt' ? request.ref.name : request.ref.uri;
     const handler = this.registry.getCompletionHandler(request.ref.type, refName);
 
     if (handler) {
-      const fn = handler.instance[handler.methodName] as
+      const instance = await this.resolveBinding(handler, `completion ${refName}`, ctx);
+      const fn = instance[handler.methodName] as
         // biome-ignore lint/complexity/noBannedTypes: dynamic method call
         Function;
       const result = await fn.call(
-        handler.instance,
+        instance,
         request.argument.name,
         request.argument.value,
         request.context,
@@ -412,7 +562,8 @@ export class McpExecutorService {
     argument: { name: string; value: string },
   ): CompletionResult {
     const prompt = this.registry.getPrompt(promptName);
-    if (!prompt?.parameters) return { values: [] };
+    if (!prompt) throw new ValidationError(`Prompt '${promptName}' not found`);
+    if (!prompt.parameters) return { values: [] };
 
     if (!(prompt.parameters instanceof ZodObject)) return { values: [] };
     const shape = prompt.parameters.shape;
@@ -433,9 +584,13 @@ export class McpExecutorService {
   }
 
   private defaultResourceComplete(
-    _uri: string,
+    uri: string,
     _argument: { name: string; value: string },
   ): CompletionResult {
+    const known =
+      this.registry.getAllResourceTemplates().some((t) => t.uriTemplate === uri) ||
+      this.registry.getResource(uri) !== undefined;
+    if (!known) throw new ValidationError(`Resource template '${uri}' not found`);
     // Resource template completion requires domain-specific knowledge.
     // Without a custom handler, return empty results.
     return { values: [] };

@@ -106,6 +106,8 @@ export class DataService {
 | `title` | `string` | No | Human-readable display title |
 | `description` | `string` | No | Resource description |
 | `mimeType` | `string` | No | MIME type of the resource content |
+| `size` | `number` | No | Size of the raw content in bytes, when known |
+| `annotations` | `ContentAnnotations` | No | `audience`, `priority` (0–1) and `lastModified` hints for the client |
 | `icons` | `Icon[]` | No | Icons for UI display |
 | `_meta` | `Record<string, unknown>` | No | Opaque metadata |
 
@@ -115,6 +117,11 @@ Resource handlers receive:
 
 1. `uri` -- `URL` object of the requested resource
 2. `ctx` -- `McpExecutionContext`
+
+A handler may return a full `{ contents: [...] }` result, or just the content: a
+string becomes text, a `Buffer` / `Uint8Array` becomes a base64 `blob`, and any
+other value is serialized as JSON text. The declared `mimeType` is attached in
+those cases.
 
 ## @ResourceTemplate
 
@@ -147,6 +154,7 @@ export class UserService {
 | `title` | `string` | No | Human-readable display title |
 | `description` | `string` | No | Template description |
 | `mimeType` | `string` | No | MIME type of the resource content |
+| `annotations` | `ContentAnnotations` | No | `audience`, `priority` (0–1) and `lastModified` hints for the client |
 | `icons` | `Icon[]` | No | Icons for UI display |
 | `_meta` | `Record<string, unknown>` | No | Opaque metadata |
 
@@ -157,6 +165,11 @@ Resource template handlers receive:
 1. `uri` -- `URL` object of the resolved URI
 2. `params` -- Extracted template parameters as a key-value object
 3. `ctx` -- `McpExecutionContext`
+
+Templates may use simple variables (`{id}`), form-style query variables
+(`{?page,limit}`) and the other RFC 6570 expression forms, such as `{+path}`
+for a value that spans several path segments. Return values are handled as for
+`@Resource`.
 
 ## @Prompt
 

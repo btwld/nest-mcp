@@ -1,15 +1,18 @@
 # McpAuthModule — OAuth resource server
 
 `@nest-mcp/server` implements the **resource-server role** of the
-[MCP authorization spec (2025-06-18)](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization):
+[MCP authorization spec (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization):
 
 - verifies externally issued bearer tokens (JWKS, RFC 7662 introspection, or a
   custom verifier) with **audience validation on by default**,
 - serves RFC 9728 protected-resource metadata at
   `/.well-known/oauth-protected-resource` (root and path-insertion variants),
 - challenges unauthenticated requests with an SDK-compatible
-  `WWW-Authenticate` header, and
-- binds stateful sessions to the principal that initialized them.
+  `WWW-Authenticate` header,
+- answers a tool call that lacks the tool's scopes with a `403`
+  `insufficient_scope` challenge, so clients can step up and retry
+  (see [Transports](./transports.md#oauth-bearer-gate)), and
+- binds sessions to the principal that initialized them.
 
 Token **issuance** is the authorization server's job, not the MCP server's.
 Bring an external IdP (Auth0, Keycloak, WorkOS, Azure AD, …) or run your own

@@ -1,6 +1,6 @@
 import type { McpAuthInfo } from './mcp-auth.interface';
 import type { ElicitRequest, ElicitResult } from './mcp-elicitation.interface';
-import type { McpSamplingParams, McpSamplingResult } from './mcp-sampling.interface';
+import type { McpCreateMessage, McpRoot } from './mcp-sampling.interface';
 import type { ToolContent } from './mcp-tool.interface';
 import type { McpTransportType } from './mcp-transport.interface';
 
@@ -34,9 +34,16 @@ export interface McpExecutionContext {
   /**
    * Request LLM sampling from the connected downstream client.
    * Only available when the client declared the `sampling` capability.
-   * Throws if the client does not support sampling.
+   * Throws if the client does not support sampling. Pass `tools` (and
+   * optionally `toolChoice`) to let the model call tools; that requires the
+   * client's `sampling.tools` capability.
    */
-  createMessage?: (params: McpSamplingParams) => Promise<McpSamplingResult>;
+  createMessage?: McpCreateMessage;
+  /**
+   * List the roots (directories or files) the connected client exposes.
+   * Throws if the client did not declare the `roots` capability.
+   */
+  listRoots?: (options?: { signal?: AbortSignal }) => Promise<McpRoot[]>;
 }
 
 export interface McpContextLogger {

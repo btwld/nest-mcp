@@ -14,7 +14,9 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { MCP_BEARER_TOKEN_VERIFIER } from '../../auth/auth.constants';
+import { MCP_BEARER_TOKEN_VERIFIER, MCP_RESOURCE_SERVER_OPTIONS } from '../../auth/auth.constants';
+import type { McpResourceServerOptions } from '../../auth/interfaces/resource-server-options.interface';
+import { buildResourceMetadataUrl } from '../../auth/utils/resource-url.util';
 import type { BearerTokenVerifier } from '../../auth/verifiers/bearer-verifier.interface';
 import type {
   RegisteredPrompt,
@@ -29,6 +31,7 @@ import { ExecutionPipelineService } from '../../execution/pipeline.service';
 import { createMcpServer } from '../../server/server.factory';
 import { ResourceSubscriptionManager } from '../../subscription/resource-subscription.manager';
 import { TaskManager } from '../../task/task.manager';
+import { readJsonBody } from '../json-body.util';
 import { rawRequestOf, rawResponseOf } from '../raw-http.util';
 import {
   registerHandlers,
@@ -64,6 +67,24 @@ interface HttpResponse {
   header?: (name: string, value: string) => unknown;
 }
 
+/** JSON-RPC server-error codes the SDK transport uses for its own HTTP-level errors. */
+const RPC_BAD_REQUEST = -32000;
+const RPC_SESSION_NOT_FOUND = -32001;
+const RPC_INTERNAL_ERROR = -32603;
+const RPC_PARSE_ERROR = -32700;
+
+/** A `tools/call` the caller's token does not carry the scopes for. */
+interface MissingScopes {
+  toolName: string;
+  /** Scopes to request: the endpoint's required scopes plus the tool's. */
+  scopes: string[];
+}
+
+/** RFC 6750 quoted-string: drop characters that would end or escape the value. */
+function quoted(value: string): string {
+  return value.replace(/["\\\r\n]/g, '');
+}
+
 @Injectable()
 export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(StreamableHttpService.name);
@@ -76,6 +97,11 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
   private readonly sessionAuth = new Map<string, { sub?: string; clientId: string }>();
   /** Lazily resolved bearer-token verifier (cached on first successful resolution). */
   private bearerVerifier?: BearerTokenVerifier;
+  /** Lazily resolved resource-server options (scope challenge metadata). */
+  private resourceServerOptions?: McpResourceServerOptions;
+  /** Time of the last client request per stateful session (`session.timeout`). */
+  private readonly lastActivity = new Map<string, number>();
+  private idleSweep?: NodeJS.Timeout;
 
   private readonly registryListeners: Array<{
     event: string;
@@ -103,6 +129,37 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
           'requests will fail until then.',
       );
     }
+
+    const timeout = this.options.session?.timeout;
+    if (!this.isStateless && timeout && timeout > 0) {
+      const interval = this.options.session?.cleanupInterval ?? Math.min(timeout, 60_000);
+      this.idleSweep = setInterval(() => {
+        this.expireIdleSessions().catch((error) =>
+          this.logger.warn(`Idle session sweep failed: ${String(error)}`),
+        );
+      }, interval);
+      // Housekeeping only — never the reason a process stays alive.
+      this.idleSweep.unref?.();
+    }
+  }
+
+  /**
+   * Close stateful sessions that have had no client request for longer than
+   * `session.timeout`. A later request for such a session gets 404, which
+   * tells the client to start a new one. Returns the number of sessions closed.
+   */
+  async expireIdleSessions(now = Date.now()): Promise<number> {
+    const timeout = this.options.session?.timeout;
+    if (!timeout || timeout <= 0) return 0;
+
+    const idle = [...this.lastActivity]
+      .filter(([, last]) => now - last > timeout)
+      .map(([sessionId]) => sessionId);
+    for (const sessionId of idle) {
+      this.logger.log(`Session idle for more than ${timeout}ms, closing: ${sessionId}`);
+      await this.cleanupSession(sessionId);
+    }
+    return idle.length;
   }
 
   get isStateless(): boolean {
@@ -138,50 +195,92 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (error) {
       this.logger.error('Error handling POST request', error);
-      const resObj = res as HttpResponse;
-      if (!resObj.headersSent) {
-        resObj.status?.(500).json?.({ error: 'Internal server error' }) ??
-          resObj.code?.(500).send?.({ error: 'Internal server error' });
-      }
+      this.sendError(res, 500, RPC_INTERNAL_ERROR, 'Internal server error');
     }
   }
 
   async handleGetRequest(req: unknown, res: unknown): Promise<void> {
-    const resObj = res as HttpResponse;
     if (this.isStateless) {
-      resObj.status?.(405).json?.({ error: 'SSE not supported in stateless mode' }) ??
-        resObj.code?.(405).send?.({ error: 'SSE not supported in stateless mode' });
+      this.sendError(
+        res,
+        405,
+        RPC_BAD_REQUEST,
+        'Method not allowed: stateless mode has no stream',
+        {
+          Allow: 'POST',
+        },
+      );
       return;
     }
 
-    const reqObj = req as HttpRequest;
-    const sessionId = reqObj.headers?.['mcp-session-id'] as string | undefined;
-    if (!sessionId || !this.transports.has(sessionId)) {
-      resObj.status?.(404).json?.({ error: 'Session not found' }) ??
-        resObj.code?.(404).send?.({ error: 'Session not found' });
-      return;
-    }
-
-    if (!this.enforceSessionBinding(sessionId, req, res)) return;
-
-    const transport = this.transports.get(sessionId);
-    if (transport) {
-      await transport.handleRequest(rawRequestOf(req), rawResponseOf(res));
-    }
+    const transport = this.resolveSessionTransport(req, res);
+    if (!transport) return;
+    await transport.handleRequest(rawRequestOf(req), rawResponseOf(res));
   }
 
   async handleDeleteRequest(req: unknown, res: unknown): Promise<void> {
-    const reqObj = req as HttpRequest;
-    const resObj = res as HttpResponse;
-    const sessionId = reqObj.headers?.['mcp-session-id'] as string | undefined;
-    if (sessionId && this.transports.has(sessionId)) {
-      if (!this.enforceSessionBinding(sessionId, req, res)) return;
-      await this.cleanupSession(sessionId);
-      resObj.status?.(204).end?.() ?? resObj.code?.(204).send?.();
-    } else {
-      resObj.status?.(404).json?.({ error: 'Session not found' }) ??
-        resObj.code?.(404).send?.({ error: 'Session not found' });
+    if (this.isStateless) {
+      this.sendError(
+        res,
+        405,
+        RPC_BAD_REQUEST,
+        'Method not allowed: stateless mode has no session',
+        {
+          Allow: 'POST',
+        },
+      );
+      return;
     }
+
+    const transport = this.resolveSessionTransport(req, res);
+    if (!transport) return;
+    // Let the SDK transport terminate the session: it validates the protocol
+    // version, invokes `onsessionclosed`, and closes — which fires `onclose`
+    // and runs our session cleanup.
+    await transport.handleRequest(rawRequestOf(req), rawResponseOf(res));
+  }
+
+  /**
+   * Look up the transport for the request's `Mcp-Session-Id`, answering the
+   * request itself when there is none: 400 for a missing header, 404 for an
+   * unknown or terminated session (the status that tells clients to start a
+   * new session), 403 when the session belongs to another principal.
+   */
+  private resolveSessionTransport(
+    req: unknown,
+    res: unknown,
+  ): StreamableHTTPServerTransport | undefined {
+    const sessionId = (req as HttpRequest).headers?.['mcp-session-id'] as string | undefined;
+    if (!sessionId) {
+      this.sendError(res, 400, RPC_BAD_REQUEST, 'Bad Request: Mcp-Session-Id header is required');
+      return undefined;
+    }
+    const transport = this.transports.get(sessionId);
+    if (!transport) {
+      this.sendError(res, 404, RPC_SESSION_NOT_FOUND, 'Session not found');
+      return undefined;
+    }
+    if (!this.enforceSessionBinding(sessionId, req, res)) return undefined;
+    this.lastActivity.set(sessionId, Date.now());
+    return transport;
+  }
+
+  /** Answer with a JSON-RPC error body, the shape the SDK transport itself uses. */
+  private sendError(
+    res: unknown,
+    status: number,
+    code: number,
+    message: string,
+    headers?: Record<string, string>,
+  ): void {
+    const resObj = res as HttpResponse;
+    if (resObj.headersSent) return;
+    for (const [name, value] of Object.entries(headers ?? {})) {
+      if (resObj.setHeader) resObj.setHeader(name, value);
+      else resObj.header?.(name, value);
+    }
+    const body = { jsonrpc: '2.0', error: { code, message }, id: null };
+    resObj.status?.(status).json?.(body) ?? resObj.code?.(status).send?.(body);
   }
 
   private buildTransportOptions(stateless: boolean): StreamableHTTPServerTransportOptions {
@@ -217,18 +316,124 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
     const sub = auth?.extra?.sub as string | undefined;
     if (auth && auth.clientId === bound.clientId && sub === bound.sub) return true;
 
-    const resObj = res as HttpResponse;
-    if (!resObj.headersSent) {
-      const body = { error: 'Session does not belong to this principal' };
-      resObj.status?.(403).json?.(body) ?? resObj.code?.(403).send?.(body);
-    }
+    this.sendError(res, 403, RPC_BAD_REQUEST, 'Session does not belong to this principal');
     return false;
   }
 
-  private async handleStatelessPost(req: unknown, res: unknown, body: unknown): Promise<void> {
+  /**
+   * Whether a `tools/call` that lacks the tool's scopes is answered at the
+   * HTTP level (403 + `insufficient_scope` challenge). Defaults to on unless
+   * global guards are configured: a guard may grant scopes this check, which
+   * only sees the token, cannot know about.
+   */
+  private get scopeChallengeEnabled(): boolean {
+    const oauth = this.oauthOptions;
+    if (!oauth?.enabled) return false;
+    return oauth.scopeChallenge ?? !this.options.guards?.length;
+  }
+
+  private resolveResourceServerOptions(): McpResourceServerOptions | undefined {
+    if (this.resourceServerOptions) return this.resourceServerOptions;
+    try {
+      this.resourceServerOptions = this.moduleRef.get<McpResourceServerOptions>(
+        MCP_RESOURCE_SERVER_OPTIONS,
+        { strict: false },
+      );
+    } catch {
+      // McpAuthModule not imported — no challenge metadata to advertise.
+    }
+    return this.resourceServerOptions;
+  }
+
+  /**
+   * Step-up authorization: when the request calls a tool whose `@Scopes` the
+   * verified token does not carry, answer 403 with a challenge naming the
+   * scopes to request instead of running the call. Returns the body to hand
+   * to the SDK transport, or `undefined` when the request was answered here.
+   *
+   * The body has to be inspected before the transport starts the response,
+   * so when no upstream parser ran it is read from the stream and passed on
+   * as the parsed body.
+   */
+  private async applyScopeChallenge(
+    req: unknown,
+    res: unknown,
+    body: unknown,
+  ): Promise<{ body: unknown } | undefined> {
+    const auth = (req as HttpRequest).auth;
+    if (!auth || !this.scopeChallengeEnabled || !this.hasScopedTools()) return { body };
+
+    let parsed = body;
+    if (parsed === undefined) {
+      const read = await readJsonBody(rawRequestOf(req));
+      if (read.kind === 'skipped') return { body };
+      if (read.kind === 'too-large') {
+        this.sendError(res, 413, RPC_BAD_REQUEST, 'Payload too large');
+        return undefined;
+      }
+      if (read.kind === 'invalid') {
+        this.sendError(res, 400, RPC_PARSE_ERROR, 'Parse error: Invalid JSON');
+        return undefined;
+      }
+      parsed = read.value;
+    }
+
+    const missing = this.findMissingScopes(parsed, auth.scopes ?? []);
+    if (!missing) return { body: parsed };
+
+    this.sendInsufficientScope(res, missing);
+    return undefined;
+  }
+
+  private hasScopedTools(): boolean {
+    return this.registry
+      .getAllTools()
+      .some((tool) => !tool.isPublic && Boolean(tool.requiredScopes?.length));
+  }
+
+  /** The first `tools/call` in the body whose tool requires scopes the token lacks. */
+  private findMissingScopes(body: unknown, granted: string[]): MissingScopes | undefined {
+    const messages = Array.isArray(body) ? body : [body];
+    for (const message of messages) {
+      const call = message as { method?: unknown; params?: { name?: unknown } } | null;
+      if (call?.method !== 'tools/call' || typeof call.params?.name !== 'string') continue;
+
+      const tool = this.registry.getTool(call.params.name);
+      const required = tool?.requiredScopes ?? [];
+      if (!tool || tool.isPublic || required.length === 0) continue;
+      if (required.every((scope) => granted.includes(scope))) continue;
+
+      const endpointScopes = this.resolveResourceServerOptions()?.requiredScopes ?? [];
+      return { toolName: tool.name, scopes: [...new Set([...endpointScopes, ...required])] };
+    }
+    return undefined;
+  }
+
+  private sendInsufficientScope(res: unknown, missing: MissingScopes): void {
+    const description = `Tool '${missing.toolName}' requires scopes: ${missing.scopes.join(' ')}`;
+    const resource = this.resolveResourceServerOptions()?.resource;
+    let challenge = `Bearer error="insufficient_scope", error_description="${quoted(description)}"`;
+    challenge += `, scope="${quoted(missing.scopes.join(' '))}"`;
+    if (resource) {
+      challenge += `, resource_metadata="${buildResourceMetadataUrl(resource)}"`;
+    }
+
+    const resObj = res as HttpResponse;
+    if (resObj.headersSent) return;
+    if (resObj.setHeader) resObj.setHeader('WWW-Authenticate', challenge);
+    else resObj.header?.('WWW-Authenticate', challenge);
+    const body = { error: 'insufficient_scope', error_description: description };
+    resObj.status?.(403).json?.(body) ?? resObj.code?.(403).send?.(body);
+  }
+
+  private async handleStatelessPost(req: unknown, res: unknown, rawBody: unknown): Promise<void> {
+    const checked = await this.applyScopeChallenge(req, res, rawBody);
+    if (!checked) return;
+    const body = checked.body;
+
     const transport = new StreamableHTTPServerTransport(this.buildTransportOptions(true));
 
-    const server = this.createAndConnectServer(
+    const { server } = this.createAndConnectServer(
       transport,
       `stateless-${randomUUID().slice(0, 8)}`,
       req,
@@ -247,16 +452,31 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
     const reqObj = req as HttpRequest;
     const existingSessionId = reqObj.headers?.['mcp-session-id'] as string | undefined;
 
-    if (existingSessionId && this.transports.has(existingSessionId)) {
-      if (!this.enforceSessionBinding(existingSessionId, req, res)) return;
-      const transport = this.transports.get(existingSessionId);
-      if (transport) {
-        await transport.handleRequest(rawRequestOf(req), rawResponseOf(res), body);
+    if (existingSessionId) {
+      // A request for a terminated or unknown session gets 404 — the status
+      // that tells clients to re-initialize — without building a server for it.
+      const transport = this.resolveSessionTransport(req, res);
+      if (!transport) return;
+      const checked = await this.applyScopeChallenge(req, res, body);
+      if (checked) {
+        await transport.handleRequest(rawRequestOf(req), rawResponseOf(res), checked.body);
       }
       return;
     }
 
-    // New session
+    // New session — refuse it when the configured session limit is reached.
+    const maxConcurrent = this.options.session?.maxConcurrent;
+    if (maxConcurrent && this.transports.size >= maxConcurrent) {
+      await this.expireIdleSessions();
+      if (this.transports.size >= maxConcurrent) {
+        this.logger.warn(`Session limit reached (${maxConcurrent}); refusing a new session`);
+        this.sendError(res, 503, RPC_BAD_REQUEST, 'Maximum concurrent sessions reached', {
+          'Retry-After': '30',
+        });
+        return;
+      }
+    }
+
     const transport = new StreamableHTTPServerTransport(this.buildTransportOptions(false));
 
     transport.onclose = () => {
@@ -264,14 +484,18 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
       if (sid) this.cleanupSession(sid);
     };
 
-    const server = this.createAndConnectServer(transport, 'pending', req);
+    const { server, ctx } = this.createAndConnectServer(transport, 'pending', req);
 
     await transport.handleRequest(rawRequestOf(req), rawResponseOf(res), body);
 
     const sessionId = transport.sessionId;
     if (sessionId) {
+      ctx.sessionId = sessionId;
       this.transports.set(sessionId, transport);
       this.servers.set(sessionId, server);
+      this.contexts.set(sessionId, ctx);
+      this.sdkHandles.set(sessionId, new Map());
+      this.lastActivity.set(sessionId, Date.now());
 
       const oauth = this.oauthOptions;
       const auth = reqObj.auth;
@@ -290,7 +514,7 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
     transport: StreamableHTTPServerTransport,
     label: string,
     req?: unknown,
-  ): McpServer {
+  ): { server: McpServer; ctx: McpExecutionContext } {
     const server = createMcpServer(this.registry, this.options, this.taskManager);
     const subMgr = this.subscriptionManager;
     const ctx = this.contextFactory.createContext({
@@ -310,14 +534,12 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
       this.subscriptionManager,
     );
 
-    // Only store context/handles for stateful sessions (label !== stateless-*)
-    if (!label.startsWith('stateless-')) {
-      this.contexts.set(label, ctx);
-      this.sdkHandles.set(label, new Map());
-    }
-
     server.connect(transport);
-    return server;
+    // The caller stores ctx under the real session id once the transport
+    // assigns one — stateful session ids only exist after the initialize
+    // request is handled, so keying here (under a placeholder label) would
+    // orphan the entry and break registry-event propagation to the session.
+    return { server, ctx };
   }
 
   private subscribeToRegistryEvents(): void {
@@ -469,6 +691,7 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
     this.contexts.delete(sessionId);
     this.sdkHandles.delete(sessionId);
     this.sessionAuth.delete(sessionId);
+    this.lastActivity.delete(sessionId);
 
     if (transport) {
       await transport.close();
@@ -481,6 +704,7 @@ export class StreamableHttpService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    if (this.idleSweep) clearInterval(this.idleSweep);
     for (const { event, listener } of this.registryListeners) {
       this.registry.events.removeListener(event, listener);
     }

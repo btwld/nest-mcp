@@ -53,6 +53,33 @@ describe('Resource decorator', () => {
     expect(metadata.title).toBe('Documentation');
   });
 
+  it('stores size and annotations when provided', () => {
+    const annotations = { audience: ['user' as const], priority: 1 };
+    class TestService {
+      @Resource({ uri: 'file:///report.pdf', size: 4096, annotations })
+      getReport() {
+        return '';
+      }
+    }
+
+    const metadata = Reflect.getMetadata(MCP_RESOURCE_METADATA, TestService.prototype, 'getReport');
+    expect(metadata.size).toBe(4096);
+    expect(metadata.annotations).toEqual(annotations);
+  });
+
+  it('does not include size or annotations keys when not provided', () => {
+    class TestService {
+      @Resource({ uri: 'file:///plain.txt' })
+      getPlain() {
+        return '';
+      }
+    }
+
+    const metadata = Reflect.getMetadata(MCP_RESOURCE_METADATA, TestService.prototype, 'getPlain');
+    expect(metadata).not.toHaveProperty('size');
+    expect(metadata).not.toHaveProperty('annotations');
+  });
+
   it('does not include title key when title is not provided', () => {
     class TestService {
       @Resource({ uri: 'file:///data.txt' })

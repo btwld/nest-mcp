@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import type {
   McpAuthInfo,
   McpModuleOptions,
@@ -7,6 +8,7 @@ import type {
 import { McpTransportType } from '@nest-mcp/common';
 import { Logger } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MCP_RESOURCE_SERVER_OPTIONS } from '../../auth/auth.constants';
 import { StreamableHttpService } from './streamable.service';
 
 // ---------------------------------------------------------------------------
@@ -589,10 +591,31 @@ function makeServiceOptions(streamableHttp?: StreamableHttpTransportOptions): Mc
   };
 }
 
-function makeService(options: McpModuleOptions, verifier?: { verify: ReturnType<typeof vi.fn> }) {
-  const registry = { events: new EventEmitter() };
+interface ServiceExtras {
+  /** Registered tools visible to the service (scope challenge). */
+  tools?: Array<{ name: string; requiredScopes?: string[]; isPublic?: boolean }>;
+  /** Resource-server options resolvable through the module ref. */
+  resourceServer?: { resource: string; requiredScopes?: string[] };
+}
+
+function makeService(
+  options: McpModuleOptions,
+  verifier?: { verify: ReturnType<typeof vi.fn> },
+  extras: ServiceExtras = {},
+) {
+  const tools = extras.tools ?? [];
+  const registry = {
+    events: new EventEmitter(),
+    getAllTools: () => tools,
+    getTool: (name: string) => tools.find((tool) => tool.name === name),
+  };
   const moduleRef = {
-    get: vi.fn(() => {
+    get: vi.fn((token: unknown) => {
+      if (token === MCP_RESOURCE_SERVER_OPTIONS) {
+        if (!extras.resourceServer)
+          throw new Error('MCP_RESOURCE_SERVER_OPTIONS is not registered');
+        return extras.resourceServer;
+      }
       if (!verifier) throw new Error('MCP_BEARER_TOKEN_VERIFIER is not registered');
       return verifier;
     }),
@@ -735,7 +758,11 @@ describe('StreamableHttpService session-identity binding', () => {
     );
 
     expect(res.statusCode).toBe(403);
-    expect(res.body).toEqual({ error: 'Session does not belong to this principal' });
+    expect(res.body).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Session does not belong to this principal' },
+      id: null,
+    });
     expect(transport.handleRequest).toHaveBeenCalledTimes(1);
   });
 
@@ -748,7 +775,11 @@ describe('StreamableHttpService session-identity binding', () => {
       forbidden,
     );
     expect(forbidden.statusCode).toBe(403);
-    expect(forbidden.body).toEqual({ error: 'Session does not belong to this principal' });
+    expect(forbidden.body).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Session does not belong to this principal' },
+      id: null,
+    });
 
     const allowed = makeExpressRes();
     await service.handleGetRequest(
@@ -770,13 +801,15 @@ describe('StreamableHttpService session-identity binding', () => {
     expect(forbidden.statusCode).toBe(403);
     expect(transport.close).not.toHaveBeenCalled();
 
+    // The owner's DELETE is handed to the SDK transport, which terminates the
+    // session (and invokes `onsessionclosed`) itself.
     const allowed = makeExpressRes();
     await service.handleDeleteRequest(
       makeReq({ 'mcp-session-id': 'sess-1' }, makeAuthInfo('user-a')),
       allowed,
     );
-    expect(allowed.statusCode).toBe(204);
-    expect(transport.close).toHaveBeenCalledTimes(1);
+    expect(allowed.statusCode).toBeUndefined();
+    expect(transport.handleRequest).toHaveBeenCalledTimes(2);
   });
 
   it('rejects requests from a different client of the same user', async () => {
@@ -808,7 +841,11 @@ describe('StreamableHttpService session-identity binding', () => {
     await service.handleGetRequest(makeReq({ 'mcp-session-id': 'sess-1' }), res);
 
     expect(res.statusCode).toBe(403);
-    expect(res.body).toEqual({ error: 'Session does not belong to this principal' });
+    expect(res.body).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Session does not belong to this principal' },
+      id: null,
+    });
     expect(transport.handleRequest).toHaveBeenCalledTimes(1);
   });
 
@@ -819,7 +856,11 @@ describe('StreamableHttpService session-identity binding', () => {
     await service.handleDeleteRequest(makeReq({ 'mcp-session-id': 'sess-1' }), res);
 
     expect(res.statusCode).toBe(403);
-    expect(res.body).toEqual({ error: 'Session does not belong to this principal' });
+    expect(res.body).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Session does not belong to this principal' },
+      id: null,
+    });
     expect(transport.close).not.toHaveBeenCalled();
   });
 
@@ -980,5 +1021,327 @@ describe('StreamableHttpService Fastify raw unwrapping', () => {
     expect(rawReq.auth).toBe(auth);
     // Stateless cleanup listens on the RAW response (Fastify reply has no `on`).
     expect(rawRes.on).toHaveBeenCalledWith('close', expect.any(Function));
+  });
+});
+
+describe('StreamableHttpService session status codes', () => {
+  beforeEach(() => {
+    hoisted.transports.length = 0;
+  });
+
+  it('answers 404 for a POST to an unknown session without creating a transport', async () => {
+    const { service } = makeService(makeServiceOptions());
+
+    const res = makeExpressRes();
+    await service.handlePostRequest(makeReq({ 'mcp-session-id': 'gone' }), res);
+
+    expect(res.statusCode).toBe(404);
+    expect(res.body).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32001, message: 'Session not found' },
+      id: null,
+    });
+    expect(hoisted.transports).toHaveLength(0);
+  });
+
+  it('answers 400 for GET and DELETE without a session id', async () => {
+    const { service } = makeService(makeServiceOptions());
+
+    const getRes = makeExpressRes();
+    await service.handleGetRequest(makeReq(), getRes);
+    expect(getRes.statusCode).toBe(400);
+
+    const deleteRes = makeExpressRes();
+    await service.handleDeleteRequest(makeReq(), deleteRes);
+    expect(deleteRes.statusCode).toBe(400);
+    expect(deleteRes.body).toMatchObject({ jsonrpc: '2.0', error: { code: -32000 } });
+  });
+
+  it('answers 404 for GET and DELETE on an unknown session', async () => {
+    const { service } = makeService(makeServiceOptions());
+
+    const getRes = makeExpressRes();
+    await service.handleGetRequest(makeReq({ 'mcp-session-id': 'gone' }), getRes);
+    expect(getRes.statusCode).toBe(404);
+
+    const deleteRes = makeExpressRes();
+    await service.handleDeleteRequest(makeReq({ 'mcp-session-id': 'gone' }), deleteRes);
+    expect(deleteRes.statusCode).toBe(404);
+  });
+
+  it('answers 405 with an Allow header for GET and DELETE in stateless mode', async () => {
+    const { service } = makeService(makeServiceOptions({ stateless: true }));
+
+    for (const handle of [service.handleGetRequest, service.handleDeleteRequest]) {
+      const res = makeExpressRes();
+      await handle.call(service, makeReq({ 'mcp-session-id': 'sess-1' }), res);
+      expect(res.statusCode).toBe(405);
+      expect(res.setHeader).toHaveBeenCalledWith('Allow', 'POST');
+    }
+  });
+});
+
+describe('StreamableHttpService session limits', () => {
+  beforeEach(() => {
+    hoisted.transports.length = 0;
+  });
+
+  function withSession(session: McpModuleOptions['session'], ids: string[]) {
+    const queue = [...ids];
+    const options = makeServiceOptions({ sessionIdGenerator: () => queue.shift() ?? 'extra' });
+    return makeService({ ...options, session });
+  }
+
+  it('closes sessions idle for longer than session.timeout and answers 404 afterwards', async () => {
+    const { service } = withSession({ timeout: 1000 }, ['sess-1']);
+    await service.handlePostRequest(makeReq(), makeExpressRes());
+    const transport = lastTransport();
+
+    expect(await service.expireIdleSessions(Date.now() + 500)).toBe(0);
+    expect(await service.expireIdleSessions(Date.now() + 5000)).toBe(1);
+    expect(transport.close).toHaveBeenCalled();
+
+    const res = makeExpressRes();
+    await service.handlePostRequest(makeReq({ 'mcp-session-id': 'sess-1' }), res);
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('never expires sessions when no timeout is configured', async () => {
+    const { service } = withSession(undefined, ['sess-1']);
+    await service.handlePostRequest(makeReq(), makeExpressRes());
+
+    expect(await service.expireIdleSessions(Date.now() + 10 * 60 * 60 * 1000)).toBe(0);
+  });
+
+  it('refuses a new session with 503 once session.maxConcurrent is reached', async () => {
+    const { service } = withSession({ maxConcurrent: 1 }, ['sess-1', 'sess-2']);
+    await service.handlePostRequest(makeReq(), makeExpressRes());
+
+    const res = makeExpressRes();
+    await service.handlePostRequest(makeReq(), res);
+
+    expect(res.statusCode).toBe(503);
+    expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '30');
+    expect(hoisted.transports).toHaveLength(1);
+
+    // Requests on the existing session are still served.
+    const existing = makeExpressRes();
+    await service.handlePostRequest(makeReq({ 'mcp-session-id': 'sess-1' }), existing);
+    expect(existing.statusCode).toBeUndefined();
+  });
+});
+
+describe('StreamableHttpService scope challenge', () => {
+  beforeEach(() => {
+    hoisted.transports.length = 0;
+  });
+
+  const tools = [
+    { name: 'read-note', requiredScopes: ['notes:read'] },
+    { name: 'write-note', requiredScopes: ['notes:write'] },
+    { name: 'open-note', requiredScopes: ['notes:write'], isPublic: true },
+    { name: 'plain' },
+  ];
+  const resourceServer = { resource: 'https://api.example.com/mcp' };
+
+  function auth(scopes: string[]): McpAuthInfo {
+    return { token: 'tok', clientId: 'client-1', scopes, extra: { sub: 'alice' } };
+  }
+
+  function call(name: string, id = 1) {
+    return { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: {} } };
+  }
+
+  function statelessService(
+    oauth: StreamableHttpTransportOptions['oauth'] = { enabled: true },
+    overrides: Partial<McpModuleOptions> = {},
+    extras: ServiceExtras = { tools, resourceServer },
+  ) {
+    const options = { ...makeServiceOptions({ stateless: true, oauth }), ...overrides };
+    return makeService(options, { verify: vi.fn() }, extras).service;
+  }
+
+  it('answers a tools/call that lacks the tool scopes with 403 and a challenge', async () => {
+    const service = statelessService();
+    const res = makeExpressRes();
+
+    await service.handlePostRequest(makeReq({}, auth(['notes:read'])), res, call('write-note'));
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      error: 'insufficient_scope',
+      error_description: "Tool 'write-note' requires scopes: notes:write",
+    });
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'WWW-Authenticate',
+      'Bearer error="insufficient_scope", ' +
+        'error_description="Tool \'write-note\' requires scopes: notes:write", ' +
+        'scope="notes:write", ' +
+        'resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp"',
+    );
+    expect(hoisted.transports).toHaveLength(0);
+  });
+
+  it('includes the endpoint-wide required scopes in the challenge', async () => {
+    const service = statelessService(
+      { enabled: true },
+      {},
+      {
+        tools,
+        resourceServer: { ...resourceServer, requiredScopes: ['mcp:use'] },
+      },
+    );
+    const res = makeExpressRes();
+
+    await service.handlePostRequest(makeReq({}, auth(['mcp:use'])), res, call('write-note'));
+
+    const challenge = res.setHeader.mock.calls[0]?.[1] as string;
+    expect(challenge).toContain('scope="mcp:use notes:write"');
+  });
+
+  it('passes the call through when the token carries the scopes', async () => {
+    const service = statelessService();
+    const res = makeExpressRes();
+    const body = call('write-note');
+
+    await service.handlePostRequest(makeReq({}, auth(['notes:read', 'notes:write'])), res, body);
+
+    expect(res.statusCode).toBeUndefined();
+    expect(lastTransport().handleRequest).toHaveBeenCalledWith(expect.anything(), res, body);
+  });
+
+  it('does not challenge public tools, tools without scopes, or other methods', async () => {
+    const service = statelessService();
+    const granted = auth([]);
+
+    for (const body of [
+      call('open-note'),
+      call('plain'),
+      call('unknown-tool'),
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    ]) {
+      const res = makeExpressRes();
+      await service.handlePostRequest(makeReq({}, granted), res, body);
+      expect(res.statusCode).toBeUndefined();
+    }
+  });
+
+  it('challenges a batch when any call in it lacks scopes', async () => {
+    const service = statelessService();
+    const res = makeExpressRes();
+
+    await service.handlePostRequest(makeReq({}, auth(['notes:read'])), res, [
+      call('read-note', 1),
+      call('write-note', 2),
+    ]);
+
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('reads an unparsed body from the stream and hands the parsed body to the transport', async () => {
+    const service = statelessService();
+    const makeStreamReq = (body: unknown, scopes: string[]) =>
+      Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+        headers: { host: 'api.example.com', 'content-type': 'application/json' },
+        auth: auth(scopes),
+      });
+
+    const denied = makeExpressRes();
+    await service.handlePostRequest(makeStreamReq(call('write-note'), ['notes:read']), denied);
+    expect(denied.statusCode).toBe(403);
+
+    const allowed = makeExpressRes();
+    const body = call('read-note');
+    await service.handlePostRequest(makeStreamReq(body, ['notes:read']), allowed);
+    expect(allowed.statusCode).toBeUndefined();
+    expect(lastTransport().handleRequest).toHaveBeenCalledWith(expect.anything(), allowed, body);
+  });
+
+  it('answers an unparsable body with a JSON-RPC parse error', async () => {
+    const service = statelessService();
+    const req = Object.assign(Readable.from([Buffer.from('{not json')]), {
+      headers: { host: 'api.example.com', 'content-type': 'application/json' },
+      auth: auth(['notes:read']),
+    });
+    const res = makeExpressRes();
+
+    await service.handlePostRequest(req, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ jsonrpc: '2.0', error: { code: -32700 } });
+  });
+
+  it('leaves the request stream untouched when no tool requires scopes', async () => {
+    const service = statelessService({ enabled: true }, {}, { tools: [{ name: 'plain' }] });
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(call('plain')))]), {
+      headers: { host: 'api.example.com', 'content-type': 'application/json' },
+      auth: auth([]),
+    });
+
+    await service.handlePostRequest(req, makeExpressRes());
+
+    expect(req.readableEnded).toBe(false);
+    expect(lastTransport().handleRequest).toHaveBeenCalledWith(req, expect.anything(), undefined);
+  });
+
+  it('is off by default when global guards are configured, and can be forced on', async () => {
+    class SomeGuard {}
+    const guards = { guards: [SomeGuard] } as unknown as Partial<McpModuleOptions>;
+
+    const implicit = makeExpressRes();
+    await statelessService({ enabled: true }, guards).handlePostRequest(
+      makeReq({}, auth([])),
+      implicit,
+      call('write-note'),
+    );
+    expect(implicit.statusCode).toBeUndefined();
+
+    const forced = makeExpressRes();
+    await statelessService({ enabled: true, scopeChallenge: true }, guards).handlePostRequest(
+      makeReq({}, auth([])),
+      forced,
+      call('write-note'),
+    );
+    expect(forced.statusCode).toBe(403);
+  });
+
+  it('can be turned off, and never applies without a verified token', async () => {
+    const off = makeExpressRes();
+    await statelessService({ enabled: true, scopeChallenge: false }).handlePostRequest(
+      makeReq({}, auth([])),
+      off,
+      call('write-note'),
+    );
+    expect(off.statusCode).toBeUndefined();
+
+    const anonymous = makeExpressRes();
+    await statelessService().handlePostRequest(makeReq(), anonymous, call('write-note'));
+    expect(anonymous.statusCode).toBeUndefined();
+  });
+
+  it('checks an existing session after the session itself is resolved', async () => {
+    const { service } = makeService(
+      makeServiceOptions({ oauth: { enabled: true } }),
+      { verify: vi.fn() },
+      { tools, resourceServer },
+    );
+    await service.handlePostRequest(makeReq({}, auth(['notes:read'])), makeExpressRes());
+
+    const denied = makeExpressRes();
+    await service.handlePostRequest(
+      makeReq({ 'mcp-session-id': 'sess-1' }, auth(['notes:read'])),
+      denied,
+      call('write-note'),
+    );
+    expect(denied.statusCode).toBe(403);
+    expect(denied.body).toMatchObject({ error: 'insufficient_scope' });
+
+    const unknown = makeExpressRes();
+    await service.handlePostRequest(
+      makeReq({ 'mcp-session-id': 'gone' }, auth(['notes:read'])),
+      unknown,
+      call('write-note'),
+    );
+    expect(unknown.statusCode).toBe(404);
   });
 });
