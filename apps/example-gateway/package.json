@@ -1,6 +1,6 @@
 {
   "name": "@nest-mcp/example-gateway",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "description": "Example MCP gateway aggregating upstream MCP servers",
   "scripts": {

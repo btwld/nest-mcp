@@ -1,5 +1,13 @@
 # @nest-mcp/example-client
 
+## 0.1.20
+
+### Patch Changes
+
+- Updated dependencies [7f55462]
+  - @nest-mcp/common@1.0.0
+  - @nest-mcp/client@1.0.0
+
 ## 0.1.19
 
 ### Patch Changes

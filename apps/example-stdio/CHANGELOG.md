@@ -1,5 +1,13 @@
 # @nest-mcp/example-stdio
 
+## 0.1.18
+
+### Patch Changes
+
+- Updated dependencies [7f55462]
+  - @nest-mcp/common@1.0.0
+  - @nest-mcp/server@1.0.0
+
 ## 0.1.17
 
 ### Patch Changes
