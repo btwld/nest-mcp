@@ -152,9 +152,20 @@ async function installPackedPackages(consumerDirectory, tarballs) {
   const manifestPath = join(consumerDirectory, 'package.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 
+  // Resolve every workspace package from its packed tarball, including when
+  // another packed package depends on it. Without the overrides those
+  // transitive dependencies come from the registry: the published copy rather
+  // than this checkout, and nothing at all for a version not published yet
+  // (a release pull request).
+  const overrides = {};
   for (const [packageName, tarball] of tarballs) {
     manifest.dependencies[packageName] = `file:${tarball}`;
+    overrides[packageName] = `file:${tarball}`;
   }
+  manifest.pnpm = {
+    ...manifest.pnpm,
+    overrides: { ...manifest.pnpm?.overrides, ...overrides },
+  };
 
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   await run('pnpm', ['install', '--no-frozen-lockfile', '--ignore-scripts'], consumerDirectory);
