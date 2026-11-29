@@ -25,7 +25,13 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ContextIdFactory, ModuleRef } from '@nestjs/core';
 import { ZodEnum, ZodObject, type ZodType } from 'zod';
 import { McpRegistryService } from '../discovery/registry.service';
-import type { ProviderBinding, RegisteredTool } from '../discovery/registry.service';
+import type {
+  ProviderBinding,
+  RegisteredPrompt,
+  RegisteredResource,
+  RegisteredResourceTemplate,
+  RegisteredTool,
+} from '../discovery/registry.service';
 import { isPlainRecord } from '../utils/coerce';
 import { type FilterTarget, McpExceptionFilterRunner } from './exception-filter.runner';
 
@@ -69,6 +75,24 @@ function shapeToolResult(result: unknown): ToolCallResult {
 function extractStructuredCandidate(result: unknown): Record<string, unknown> | undefined {
   if (!isPlainRecord(result) || isToolCallResult(result)) return undefined;
   return result;
+}
+
+/** A resource template and the variables the SDK extracted for a URI. */
+export interface ResourceTemplateMatch {
+  uriTemplate: string;
+  variables: Record<string, string | string[]>;
+}
+
+/** Handlers receive string params; a list-valued variable is joined with commas. */
+function flattenTemplateVariables(
+  variables: Record<string, string | string[]>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(variables).map(([name, value]) => [
+      name,
+      Array.isArray(value) ? value.join(',') : value,
+    ]),
+  );
 }
 
 @Injectable()
@@ -297,33 +321,80 @@ export class McpExecutorService {
 
   // ---- Resources ----
 
-  async listResources(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
-    const all = this.registry.getAllResources().map((r) => ({
+  /** Shape a registered resource as a `resources/list` entry. */
+  toResourceEntry(r: RegisteredResource): Record<string, unknown> {
+    return {
       uri: r.uri,
       name: r.name,
       ...(r.title != null ? { title: r.title } : {}),
       ...(r.description ? { description: r.description } : {}),
       ...(r.mimeType ? { mimeType: r.mimeType } : {}),
+      ...(r.size != null ? { size: r.size } : {}),
+      ...(r.annotations ? { annotations: r.annotations } : {}),
       ...(r.icons ? { icons: r.icons } : {}),
       ...(r._meta ? { _meta: r._meta } : {}),
-    }));
-    return paginate(all, cursor, this.pageSize);
+    };
   }
 
-  async listResourceTemplates(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
-    const all = this.registry.getAllResourceTemplates().map((t) => ({
+  /** Shape a registered resource template as a `resources/templates/list` entry. */
+  toResourceTemplateEntry(t: RegisteredResourceTemplate): Record<string, unknown> {
+    return {
       uriTemplate: t.uriTemplate,
       name: t.name,
       ...(t.title != null ? { title: t.title } : {}),
       ...(t.description ? { description: t.description } : {}),
       ...(t.mimeType ? { mimeType: t.mimeType } : {}),
+      ...(t.annotations ? { annotations: t.annotations } : {}),
       ...(t.icons ? { icons: t.icons } : {}),
       ...(t._meta ? { _meta: t._meta } : {}),
-    }));
+    };
+  }
+
+  /**
+   * Shape a registered prompt as a `prompts/list` entry. Raw `arguments`
+   * (prompts without a Zod schema of their own) are advertised as given;
+   * otherwise the arguments are derived from the Zod `parameters`.
+   */
+  toPromptEntry(p: RegisteredPrompt): Record<string, unknown> {
+    const args =
+      p.arguments ??
+      (p.parameters
+        ? extractZodDescriptions(p.parameters).map((arg) => ({
+            name: arg.name,
+            description: arg.description,
+            required: arg.required,
+          }))
+        : undefined);
+    return {
+      name: p.name,
+      ...(p.title != null ? { title: p.title } : {}),
+      description: p.description,
+      ...(args ? { arguments: args } : {}),
+      ...(p.icons ? { icons: p.icons } : {}),
+      ...(p._meta ? { _meta: p._meta } : {}),
+    };
+  }
+
+  async listResources(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
+    const all = this.registry.getAllResources().map((r) => this.toResourceEntry(r));
     return paginate(all, cursor, this.pageSize);
   }
 
-  async readResource(uri: string, ctx: McpExecutionContext): Promise<ResourceReadResult> {
+  async listResourceTemplates(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
+    const all = this.registry.getAllResourceTemplates().map((t) => this.toResourceTemplateEntry(t));
+    return paginate(all, cursor, this.pageSize);
+  }
+
+  /**
+   * Read a resource. `sdkMatch` carries the template and variables the SDK
+   * already matched for this URI; it is used for templates whose expression
+   * forms the built-in matcher does not parse (`{+path}`, `{/segments}`, …).
+   */
+  async readResource(
+    uri: string,
+    ctx: McpExecutionContext,
+    sdkMatch?: ResourceTemplateMatch,
+  ): Promise<ResourceReadResult> {
     // Try exact match first
     const resource = this.registry.getResource(uri);
     if (resource) {
@@ -333,7 +404,7 @@ export class McpExecutorService {
           // biome-ignore lint/complexity/noBannedTypes: dynamic method call
           Function;
         const result = await handler.call(instance, new URL(uri), ctx);
-        return this.normalizeResourceResult(result, uri);
+        return this.normalizeResourceResult(result, uri, resource.mimeType);
       } catch (error) {
         throw this.processCapabilityError(error, resource, ctx);
       }
@@ -341,7 +412,11 @@ export class McpExecutorService {
 
     // Try template match
     for (const template of this.registry.getAllResourceTemplates()) {
-      const match = matchUriTemplate(template.uriTemplate, uri);
+      const match =
+        matchUriTemplate(template.uriTemplate, uri) ??
+        (sdkMatch?.uriTemplate === template.uriTemplate
+          ? { params: flattenTemplateVariables(sdkMatch.variables) }
+          : null);
       if (match) {
         try {
           const instance = await this.resolveBinding(template, uri, ctx);
@@ -349,7 +424,7 @@ export class McpExecutorService {
             // biome-ignore lint/complexity/noBannedTypes: dynamic method call
             Function;
           const result = await handler.call(instance, new URL(uri), match.params, ctx);
-          return this.normalizeResourceResult(result, uri);
+          return this.normalizeResourceResult(result, uri, template.mimeType);
         } catch (error) {
           throw this.processCapabilityError(error, template, ctx);
         }
@@ -375,39 +450,41 @@ export class McpExecutorService {
     return this.applyExceptionFilters(err, info, ctx) ?? err;
   }
 
-  private normalizeResourceResult(result: unknown, uri: string): ResourceReadResult {
+  /**
+   * Coerce a resource handler's return value into `resources/read` contents.
+   * A full `{ contents }` result is passed through. Otherwise a string becomes
+   * text, binary data (`Buffer` / `Uint8Array`) becomes a base64 `blob`, and
+   * anything else is serialized as JSON text; the declared `mimeType` is
+   * attached in each of those cases.
+   */
+  private normalizeResourceResult(
+    result: unknown,
+    uri: string,
+    mimeType?: string,
+  ): ResourceReadResult {
     if (result && typeof result === 'object' && 'contents' in (result as Record<string, unknown>)) {
       return result as ResourceReadResult;
     }
 
+    const base = { uri, ...(mimeType ? { mimeType } : {}) };
+
     if (typeof result === 'string') {
-      return { contents: [{ uri, text: result }] };
+      return { contents: [{ ...base, text: result }] };
+    }
+
+    if (result instanceof Uint8Array) {
+      return { contents: [{ ...base, blob: Buffer.from(result).toString('base64') }] };
     }
 
     return {
-      contents: [{ uri, text: JSON.stringify(result) }],
+      contents: [{ ...base, text: JSON.stringify(result) }],
     };
   }
 
   // ---- Prompts ----
 
   async listPrompts(cursor?: string): Promise<PaginatedResult<Record<string, unknown>>> {
-    const all = this.registry.getAllPrompts().map((p) => ({
-      name: p.name,
-      ...(p.title != null ? { title: p.title } : {}),
-      description: p.description,
-      ...(p.parameters
-        ? {
-            arguments: extractZodDescriptions(p.parameters).map((arg) => ({
-              name: arg.name,
-              description: arg.description,
-              required: arg.required,
-            })),
-          }
-        : {}),
-      ...(p.icons ? { icons: p.icons } : {}),
-      ...(p._meta ? { _meta: p._meta } : {}),
-    }));
+    const all = this.registry.getAllPrompts().map((p) => this.toPromptEntry(p));
     return paginate(all, cursor, this.pageSize);
   }
 

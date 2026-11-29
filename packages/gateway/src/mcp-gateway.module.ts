@@ -325,6 +325,8 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
       ...(resource.title !== undefined ? { title: resource.title } : {}),
       description: resource.description ?? `Proxied resource from ${resource.upstreamName}`,
       mimeType: resource.mimeType,
+      ...(resource.size !== undefined ? { size: resource.size } : {}),
+      ...(resource.annotations ? { annotations: resource.annotations } : {}),
       ...(resource.icons ? { icons: resource.icons } : {}),
       ...(resource._meta ? { _meta: resource._meta } : {}),
       handler: async (_uri: URL, ctx: McpExecutionContext) => {
@@ -392,6 +394,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
       description:
         template.description ?? `Proxied resource template from ${template.upstreamName}`,
       mimeType: template.mimeType,
+      ...(template.annotations ? { annotations: template.annotations } : {}),
       ...(template.icons ? { icons: template.icons } : {}),
       ...(template._meta ? { _meta: template._meta } : {}),
       methodName: template.name,

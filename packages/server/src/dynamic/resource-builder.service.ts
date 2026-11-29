@@ -1,4 +1,9 @@
-import type { Icon, McpExecutionContext, ResourceReadResult } from '@nest-mcp/common';
+import type {
+  ContentAnnotations,
+  Icon,
+  McpExecutionContext,
+  ResourceReadResult,
+} from '@nest-mcp/common';
 import { Injectable, Logger } from '@nestjs/common';
 import { McpRegistryService } from '../discovery/registry.service';
 import type { RegisteredResource } from '../discovery/registry.service';
@@ -10,6 +15,10 @@ export interface DynamicResourceConfig {
   title?: string;
   description?: string;
   mimeType?: string;
+  /** Size of the raw resource content in bytes, when known. */
+  size?: number;
+  /** Audience, priority and last-modified hints surfaced in `resources/list`. */
+  annotations?: ContentAnnotations;
   icons?: Icon[];
   /** Free-form metadata surfaced as the resource's `_meta` in `resources/list`. */
   _meta?: Record<string, unknown>;
@@ -33,6 +42,8 @@ export class McpResourceBuilder {
       description: config.description,
       mimeType: config.mimeType,
       ...(config.title !== undefined ? { title: config.title } : {}),
+      ...(config.size !== undefined ? { size: config.size } : {}),
+      ...(config.annotations ? { annotations: config.annotations } : {}),
       ...(config.icons ? { icons: config.icons } : {}),
       ...(config._meta ? { _meta: config._meta } : {}),
       methodName: config.name,

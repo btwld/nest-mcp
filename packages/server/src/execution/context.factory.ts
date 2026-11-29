@@ -1,14 +1,23 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {
   McpAuthenticatedUser,
+  McpCreateMessage,
   McpExecutionContext,
   McpProgress,
+  McpRoot,
   McpSamplingParams,
+  McpSamplingParamsWithTools,
   McpSamplingResult,
+  McpSamplingResultWithTools,
   McpTransportType,
 } from '@nest-mcp/common';
-import type { McpSamplingContent } from '@nest-mcp/common';
 import { Injectable, Logger } from '@nestjs/common';
+
+/** Options that tie a server-to-client request to the client request being handled. */
+export interface RelatedRequestOptions {
+  relatedRequestId?: string | number;
+  signal?: AbortSignal;
+}
 
 /**
  * Build the `createMessage` (sampling) function exposed on the execution
@@ -18,19 +27,52 @@ import { Injectable, Logger } from '@nestjs/common';
  */
 export function buildCreateMessage(
   server: McpServer,
-  requestOptions?: { relatedRequestId?: string | number; signal?: AbortSignal },
-): (params: McpSamplingParams) => Promise<McpSamplingResult> {
-  return async (params) => {
-    if (!server.server.getClientCapabilities()?.sampling) {
+  requestOptions?: RelatedRequestOptions,
+): McpCreateMessage {
+  const createMessage = async (
+    params: McpSamplingParams | McpSamplingParamsWithTools,
+  ): Promise<McpSamplingResult | McpSamplingResultWithTools> => {
+    const capabilities = server.server.getClientCapabilities();
+    if (!capabilities?.sampling) {
       throw new Error('Connected client does not support sampling');
     }
-    const result = await server.server.createMessage(params, requestOptions);
+    // `thisServer` / `allServers` may only be sent to clients that declare the
+    // `sampling.context` capability; leave the field out otherwise (it then
+    // defaults to `none`).
+    const { includeContext, ...rest } = params;
+    const sendContext =
+      includeContext !== undefined &&
+      (includeContext === 'none' || Boolean(capabilities.sampling.context));
+    const request = sendContext ? { ...rest, includeContext } : rest;
+
+    const result = await server.server.createMessage(
+      request as Parameters<typeof server.server.createMessage>[0],
+      requestOptions,
+    );
     return {
       role: result.role,
-      content: result.content as McpSamplingContent,
+      content: result.content as McpSamplingResultWithTools['content'],
       model: result.model,
       stopReason: result.stopReason,
     };
+  };
+  return createMessage as McpCreateMessage;
+}
+
+/**
+ * Build the `listRoots` function exposed on the execution context. The SDK
+ * rejects the request when the client did not declare the `roots` capability.
+ */
+export function buildListRoots(
+  server: McpServer,
+  requestOptions?: RelatedRequestOptions,
+): (options?: { signal?: AbortSignal }) => Promise<McpRoot[]> {
+  return async (options) => {
+    const result = await server.server.listRoots(undefined, {
+      ...requestOptions,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    return result.roots as McpRoot[];
   };
 }
 
@@ -65,7 +107,9 @@ export class McpContextFactory {
       ...(options.notifyResourceUpdated
         ? { notifyResourceUpdated: options.notifyResourceUpdated }
         : {}),
-      ...(server ? { createMessage: buildCreateMessage(server) } : {}),
+      ...(server
+        ? { createMessage: buildCreateMessage(server), listRoots: buildListRoots(server) }
+        : {}),
       log: {
         debug: (message, data) => {
           logger.debug(message, data);

@@ -25,8 +25,8 @@ export interface DynamicPromptConfig {
   parameters?: ZodObject<ZodRawShape>;
   /**
    * Raw argument definitions, used when `parameters` is not given. They are
-   * advertised in `prompts/list` (name, description, required) and every
-   * declared argument is passed to the handler as a string.
+   * advertised in `prompts/list` as given (name, title, description,
+   * required) and every declared argument is passed to the handler as a string.
    */
   arguments?: DynamicPromptArgument[];
   icons?: Icon[];
@@ -64,6 +64,9 @@ export class McpPromptBuilder {
       name: config.name,
       description: config.description,
       parameters,
+      // Advertise raw arguments as given (keeps `title`); the Zod schema built
+      // from them is only used to validate and forward the values.
+      ...(!config.parameters && config.arguments ? { arguments: config.arguments } : {}),
       ...(config.title !== undefined ? { title: config.title } : {}),
       ...(config.icons ? { icons: config.icons } : {}),
       ...(config._meta ? { _meta: config._meta } : {}),

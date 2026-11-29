@@ -1,12 +1,16 @@
 import 'reflect-metadata';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CreateMessageRequestSchema,
+  ElicitRequestSchema,
+  ListRootsRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 import { McpTransportType } from '@nest-mcp/common';
 import type { McpExecutionContext } from '@nest-mcp/common';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import { McpModule, McpToolBuilder, Prompt, Tool } from '../../src';
+import { McpModule, McpToolBuilder, Prompt, Resource, ResourceTemplate, Tool } from '../../src';
 import { connectStreamable, createMcpApp, waitFor } from './helpers';
 import type { E2eApp } from './helpers';
 
@@ -164,6 +168,62 @@ class ConformanceTools {
     });
     return `name:${String(answer?.content?.name)}`;
   }
+
+  @Tool({ name: 'list-roots', description: 'Lists the client roots', parameters: z.object({}) })
+  async listRoots(_args: unknown, ctx: McpExecutionContext) {
+    const roots = await ctx.listRoots?.();
+    return (roots ?? []).map((root) => `${root.name}=${root.uri}`).join(',');
+  }
+
+  @Tool({
+    name: 'sample-with-tools',
+    description: 'Asks the client model, offering it a tool',
+    parameters: z.object({}),
+  })
+  async sampleWithTools(_args: unknown, ctx: McpExecutionContext) {
+    const result = await ctx.createMessage?.({
+      messages: [{ role: 'user', content: { type: 'text', text: 'Weather in Paris?' } }],
+      maxTokens: 100,
+      tools: [
+        {
+          name: 'get_weather',
+          description: 'Weather for a city',
+          inputSchema: { type: 'object', properties: { city: { type: 'string' } } },
+        },
+      ],
+      toolChoice: { mode: 'auto' },
+    });
+    const blocks = Array.isArray(result?.content) ? result.content : [result?.content];
+    const toolUse = blocks.find((block) => block?.type === 'tool_use');
+    return JSON.stringify({ stopReason: result?.stopReason, toolUse });
+  }
+
+  @Resource({
+    uri: 'file:///report.pdf',
+    name: 'report',
+    description: 'Quarterly report',
+    mimeType: 'application/pdf',
+    size: 2048,
+    annotations: { audience: ['user'], priority: 0.8 },
+  })
+  report() {
+    return 'report';
+  }
+
+  @Resource({ uri: 'file:///logo.png', name: 'logo', description: 'Logo', mimeType: 'image/png' })
+  logo() {
+    return Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  }
+
+  @ResourceTemplate({
+    uriTemplate: 'repo://files/{+path}',
+    name: 'repo-file',
+    description: 'A repository file by path',
+    mimeType: 'text/plain',
+  })
+  repoFile(_uri: URL, params: { path: string }) {
+    return `path:${params.path}`;
+  }
 }
 
 describe('protocol conformance', () => {
@@ -249,6 +309,89 @@ describe('protocol conformance', () => {
     try {
       const result = await client.callTool({ name: 'ask-name', arguments: {} });
       expect(result.content).toEqual([{ type: 'text', text: 'name:Ada' }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('lists the client roots from a tool call', async () => {
+    const client = new Client(
+      { name: 'e2e-roots', version: '1.0.0' },
+      { capabilities: { roots: {} } },
+    );
+    client.setRequestHandler(ListRootsRequestSchema, async () => ({
+      roots: [{ uri: 'file:///workspace', name: 'Workspace' }],
+    }));
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${server.baseUrl}/mcp`)));
+    try {
+      const result = await client.callTool({ name: 'list-roots', arguments: {} });
+      expect(result.content).toEqual([{ type: 'text', text: 'Workspace=file:///workspace' }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('offers tools to the client model while sampling and receives its tool use', async () => {
+    const client = new Client(
+      { name: 'e2e-sampling', version: '1.0.0' },
+      { capabilities: { sampling: { tools: {} } } },
+    );
+    let offeredTools: unknown;
+    client.setRequestHandler(CreateMessageRequestSchema, async (request) => {
+      offeredTools = request.params.tools;
+      return {
+        role: 'assistant',
+        model: 'test-model',
+        stopReason: 'toolUse',
+        content: [
+          { type: 'tool_use', id: 'call-1', name: 'get_weather', input: { city: 'Paris' } },
+        ],
+      };
+    });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${server.baseUrl}/mcp`)));
+    try {
+      const result = await client.callTool({ name: 'sample-with-tools', arguments: {} });
+      const text = (result.content as Array<{ text: string }>)[0]?.text ?? '';
+      expect(JSON.parse(text)).toEqual({
+        stopReason: 'toolUse',
+        toolUse: { type: 'tool_use', id: 'call-1', name: 'get_weather', input: { city: 'Paris' } },
+      });
+      expect(offeredTools).toMatchObject([{ name: 'get_weather' }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('advertises resource size and annotations in resources/list', async () => {
+    const client = await connectStreamable(server.baseUrl);
+    try {
+      const { resources } = await client.listResources();
+      expect(resources.find((resource) => resource.uri === 'file:///report.pdf')).toMatchObject({
+        name: 'report',
+        size: 2048,
+        annotations: { audience: ['user'], priority: 0.8 },
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('returns binary resources as a blob and reads templates that span path segments', async () => {
+    const client = await connectStreamable(server.baseUrl);
+    try {
+      const logo = await client.readResource({ uri: 'file:///logo.png' });
+      expect(logo.contents).toEqual([
+        { uri: 'file:///logo.png', mimeType: 'image/png', blob: 'iVBORw==' },
+      ]);
+
+      const file = await client.readResource({ uri: 'repo://files/src/app/main.ts' });
+      expect(file.contents).toEqual([
+        {
+          uri: 'repo://files/src/app/main.ts',
+          mimeType: 'text/plain',
+          text: 'path:src/app/main.ts',
+        },
+      ]);
     } finally {
       await client.close();
     }

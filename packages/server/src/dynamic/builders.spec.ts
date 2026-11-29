@@ -545,12 +545,13 @@ describe('Dynamic Builders', () => {
         title: 'Translate',
         description: 'Translate text',
         arguments: [
-          { name: 'text', description: 'Text to translate', required: true },
+          { name: 'text', title: 'Text', description: 'Text to translate', required: true },
           { name: 'lang' },
         ],
         handler: async () => ({ messages: [] }),
       });
 
+      // Raw arguments are advertised as given, including `title`.
       const { items } = await executor.listPrompts();
       expect(items).toEqual([
         {
@@ -558,11 +559,33 @@ describe('Dynamic Builders', () => {
           title: 'Translate',
           description: 'Translate text',
           arguments: [
-            { name: 'text', description: 'Text to translate', required: true },
-            { name: 'lang', description: undefined, required: false },
+            { name: 'text', title: 'Text', description: 'Text to translate', required: true },
+            { name: 'lang' },
           ],
         },
       ]);
+    });
+
+    it('listResources advertises size and annotations of dynamic resources', async () => {
+      const resourceBuilder = new McpResourceBuilder(registry);
+      const executor = new McpExecutorService(
+        registry,
+        new McpExceptionFilterRunner(new Reflector()),
+        defaultOptions,
+      );
+      const annotations = { audience: ['user' as const], priority: 0.8 };
+
+      resourceBuilder.register({
+        uri: 'file:///report.pdf',
+        name: 'report',
+        description: 'Quarterly report',
+        size: 2048,
+        annotations,
+        handler: async () => '',
+      });
+
+      const { items } = await executor.listResources();
+      expect(items[0]).toMatchObject({ uri: 'file:///report.pdf', size: 2048, annotations });
     });
 
     it('getPrompt passes declared raw arguments to the handler unchanged', async () => {

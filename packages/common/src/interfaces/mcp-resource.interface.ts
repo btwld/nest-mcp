@@ -1,4 +1,4 @@
-import type { Icon } from './mcp-tool.interface';
+import type { ContentAnnotations, Icon } from './mcp-tool.interface';
 
 export interface ResourceOptions {
   uri: string;
@@ -7,6 +7,10 @@ export interface ResourceOptions {
   title?: string;
   description?: string;
   mimeType?: string;
+  /** Size of the raw resource content in bytes, when known (surfaced in `resources/list`). */
+  size?: number;
+  /** Audience, priority and last-modified hints surfaced in `resources/list`. */
+  annotations?: ContentAnnotations;
   icons?: Icon[];
   _meta?: Record<string, unknown>;
 }
@@ -18,6 +22,9 @@ export interface ResourceMetadata {
   title?: string;
   description?: string;
   mimeType?: string;
+  /** Size of the raw resource content in bytes, when known. */
+  size?: number;
+  annotations?: ContentAnnotations;
   icons?: Icon[];
   _meta?: Record<string, unknown>;
   methodName: string;
@@ -31,6 +38,8 @@ export interface ResourceTemplateOptions {
   title?: string;
   description?: string;
   mimeType?: string;
+  /** Audience, priority and last-modified hints surfaced in `resources/templates/list`. */
+  annotations?: ContentAnnotations;
   icons?: Icon[];
   _meta?: Record<string, unknown>;
 }
@@ -42,6 +51,7 @@ export interface ResourceTemplateMetadata {
   title?: string;
   description?: string;
   mimeType?: string;
+  annotations?: ContentAnnotations;
   icons?: Icon[];
   _meta?: Record<string, unknown>;
   methodName: string;
@@ -53,6 +63,7 @@ export interface ResourceContent {
   mimeType?: string;
   text?: string;
   blob?: string;
+  _meta?: Record<string, unknown>;
 }
 
 export interface ResourceReadResult {

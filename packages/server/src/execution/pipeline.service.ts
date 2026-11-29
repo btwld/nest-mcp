@@ -20,7 +20,6 @@ import {
   McpError,
   McpTimeoutError,
   ToolExecutionError,
-  extractZodDescriptions,
   paginate,
 } from '@nest-mcp/common';
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -34,7 +33,7 @@ import { CircuitBreakerService } from '../resilience/circuit-breaker.service';
 import { RateLimiterService } from '../resilience/rate-limiter.service';
 import { RetryService } from '../resilience/retry.service';
 import { resolveGuard } from '../utils/resolve-guard.util';
-import { McpExecutorService } from './executor.service';
+import { McpExecutorService, type ResourceTemplateMatch } from './executor.service';
 import { McpRequestContextService } from './request-context.service';
 
 /** Caller identity used to scope-filter list results. */
@@ -147,7 +146,11 @@ export class ExecutionPipelineService {
 
   // ---- Resources ----
 
-  async readResource(uri: string, ctx: McpExecutionContext): Promise<ResourceReadResult> {
+  async readResource(
+    uri: string,
+    ctx: McpExecutionContext,
+    sdkMatch?: ResourceTemplateMatch,
+  ): Promise<ResourceReadResult> {
     return this.requestContext.run(ctx, async () => {
       // Try to find resource for auth check
       const resource = this.registry.getResource(uri);
@@ -168,7 +171,7 @@ export class ExecutionPipelineService {
 
       const timeoutMs = this.options.resilience?.timeout;
       return this.middlewareService.executeChain(middleware, ctx, { uri }, () => {
-        const promise = this.executor.readResource(uri, ctx);
+        const promise = this.executor.readResource(uri, ctx, sdkMatch);
         return timeoutMs
           ? this.withTimeout(promise, `resource:${uri}`, timeoutMs, ctx.signal)
           : promise;
@@ -241,15 +244,7 @@ export class ExecutionPipelineService {
     const entries = this.registry
       .getAllResources()
       .filter((r) => this.hasRequiredScopes(requiredScopesOf(r), auth?.scopes))
-      .map((r) => ({
-        uri: r.uri,
-        name: r.name,
-        ...(r.title != null ? { title: r.title } : {}),
-        ...(r.description ? { description: r.description } : {}),
-        ...(r.mimeType ? { mimeType: r.mimeType } : {}),
-        ...(r.icons ? { icons: r.icons } : {}),
-        ...(r._meta ? { _meta: r._meta } : {}),
-      }));
+      .map((r) => this.executor.toResourceEntry(r));
     return paginate(entries, cursor, this.options.pagination?.defaultPageSize);
   }
 
@@ -261,15 +256,7 @@ export class ExecutionPipelineService {
     const entries = this.registry
       .getAllResourceTemplates()
       .filter((t) => this.hasRequiredScopes(requiredScopesOf(t), auth?.scopes))
-      .map((t) => ({
-        uriTemplate: t.uriTemplate,
-        name: t.name,
-        ...(t.title != null ? { title: t.title } : {}),
-        ...(t.description ? { description: t.description } : {}),
-        ...(t.mimeType ? { mimeType: t.mimeType } : {}),
-        ...(t.icons ? { icons: t.icons } : {}),
-        ...(t._meta ? { _meta: t._meta } : {}),
-      }));
+      .map((t) => this.executor.toResourceTemplateEntry(t));
     return paginate(entries, cursor, this.options.pagination?.defaultPageSize);
   }
 
@@ -281,22 +268,7 @@ export class ExecutionPipelineService {
     const entries = this.registry
       .getAllPrompts()
       .filter((p) => this.hasRequiredScopes(requiredScopesOf(p), auth?.scopes))
-      .map((p) => ({
-        name: p.name,
-        ...(p.title != null ? { title: p.title } : {}),
-        description: p.description,
-        ...(p.parameters
-          ? {
-              arguments: extractZodDescriptions(p.parameters).map((arg) => ({
-                name: arg.name,
-                description: arg.description,
-                required: arg.required,
-              })),
-            }
-          : {}),
-        ...(p.icons ? { icons: p.icons } : {}),
-        ...(p._meta ? { _meta: p._meta } : {}),
-      }));
+      .map((p) => this.executor.toPromptEntry(p));
     return paginate(entries, cursor, this.options.pagination?.defaultPageSize);
   }
 

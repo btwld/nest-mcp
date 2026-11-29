@@ -185,6 +185,130 @@ describe('McpContextFactory', () => {
       });
 
       expect(ctx.createMessage).toBeUndefined();
+      expect(ctx.listRoots).toBeUndefined();
+    });
+
+    function makeSamplingContext(samplingCapability: Record<string, unknown>, sdkResult: unknown) {
+      const inner = {
+        getClientCapabilities: vi.fn().mockReturnValue({ sampling: samplingCapability }),
+        createMessage: vi.fn().mockResolvedValue(sdkResult),
+      };
+      const ctx = factory.createContext({
+        sessionId: 'sess-1',
+        transport: McpTransportType.STREAMABLE_HTTP,
+        mcpServer: { server: inner, sendLoggingMessage: vi.fn() } as never,
+      });
+      return { ctx, inner };
+    }
+
+    it('forwards tools and toolChoice and returns tool-use content blocks', async () => {
+      const toolUse = [
+        { type: 'text', text: 'Checking the weather.' },
+        { type: 'tool_use', id: 'call-1', name: 'get_weather', input: { city: 'Paris' } },
+      ];
+      const { ctx, inner } = makeSamplingContext(
+        { tools: {} },
+        { role: 'assistant', content: toolUse, model: 'm', stopReason: 'toolUse' },
+      );
+      const tools = [{ name: 'get_weather', inputSchema: { type: 'object' } }];
+
+      const result = await ctx.createMessage?.({
+        messages: [{ role: 'user', content: { type: 'text', text: 'Weather in Paris?' } }],
+        maxTokens: 100,
+        tools,
+        toolChoice: { mode: 'auto' },
+      });
+
+      expect(inner.createMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ tools, toolChoice: { mode: 'auto' } }),
+        undefined,
+      );
+      expect(result?.stopReason).toBe('toolUse');
+      expect(result?.content).toEqual(toolUse);
+    });
+
+    it('accepts tool results in follow-up messages', async () => {
+      const { ctx, inner } = makeSamplingContext(
+        { tools: {} },
+        { role: 'assistant', content: { type: 'text', text: 'Sunny.' }, model: 'm' },
+      );
+
+      await ctx.createMessage?.({
+        messages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'call-1', name: 'get_weather', input: {} }],
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                toolUseId: 'call-1',
+                content: [{ type: 'text', text: 'Sunny' }],
+              },
+            ],
+          },
+        ],
+        maxTokens: 100,
+        tools: [{ name: 'get_weather', inputSchema: { type: 'object' } }],
+      });
+
+      const sent = inner.createMessage.mock.calls[0]?.[0] as { messages: unknown[] };
+      expect(sent.messages).toHaveLength(2);
+    });
+
+    it('omits thisServer/allServers context unless the client declares sampling.context', async () => {
+      const params = {
+        messages: [{ role: 'user' as const, content: { type: 'text' as const, text: 'hi' } }],
+        maxTokens: 10,
+        includeContext: 'thisServer' as const,
+      };
+      const sdkResult = { role: 'assistant', content: { type: 'text', text: 'ok' }, model: 'm' };
+
+      const plain = makeSamplingContext({}, sdkResult);
+      await plain.ctx.createMessage?.(params);
+      expect(plain.inner.createMessage.mock.calls[0]?.[0]).not.toHaveProperty('includeContext');
+
+      const withContext = makeSamplingContext({ context: {} }, sdkResult);
+      await withContext.ctx.createMessage?.(params);
+      expect(withContext.inner.createMessage.mock.calls[0]?.[0]).toMatchObject({
+        includeContext: 'thisServer',
+      });
+
+      const none = makeSamplingContext({}, sdkResult);
+      await none.ctx.createMessage?.({ ...params, includeContext: 'none' });
+      expect(none.inner.createMessage.mock.calls[0]?.[0]).toMatchObject({ includeContext: 'none' });
+    });
+  });
+
+  describe('listRoots with mcpServer', () => {
+    it('returns the roots reported by the client', async () => {
+      const roots = [{ uri: 'file:///workspace', name: 'Workspace' }];
+      const inner = { listRoots: vi.fn().mockResolvedValue({ roots }) };
+      const ctx = factory.createContext({
+        sessionId: 'sess-1',
+        transport: McpTransportType.STDIO,
+        mcpServer: { server: inner, sendLoggingMessage: vi.fn() } as never,
+      });
+
+      await expect(ctx.listRoots?.()).resolves.toEqual(roots);
+      expect(inner.listRoots).toHaveBeenCalledWith(undefined, {});
+    });
+
+    it('passes a caller-provided signal and propagates SDK errors', async () => {
+      const inner = {
+        listRoots: vi.fn().mockRejectedValue(new Error('Client does not support listing roots')),
+      };
+      const ctx = factory.createContext({
+        sessionId: 'sess-1',
+        transport: McpTransportType.STDIO,
+        mcpServer: { server: inner, sendLoggingMessage: vi.fn() } as never,
+      });
+      const signal = new AbortController().signal;
+
+      await expect(ctx.listRoots?.({ signal })).rejects.toThrow('does not support listing roots');
+      expect(inner.listRoots).toHaveBeenCalledWith(undefined, { signal });
     });
   });
 

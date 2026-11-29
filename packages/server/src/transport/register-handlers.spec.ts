@@ -265,6 +265,28 @@ describe('registerHandlers', () => {
     );
   });
 
+  it('resource template callback forwards the variables matched by the SDK', async () => {
+    mockRegistry.getAllResourceTemplates.mockReturnValue([
+      { name: 'repo-file', uriTemplate: 'repo://files/{+path}', mimeType: undefined },
+    ]);
+
+    registerHandlers(mockServer, mockRegistry, mockPipeline, ctx, mockOptions);
+
+    const registerResource = mockServer.registerResource as ReturnType<typeof vi.fn>;
+    const callback = registerResource.mock.calls[0][3];
+    await callback(
+      new URL('repo://files/src/main.ts'),
+      { path: 'src/main.ts' },
+      { signal: new AbortController().signal, requestId: 'req-t1' },
+    );
+
+    expect(mockPipeline.readResource).toHaveBeenCalledWith(
+      'repo://files/src/main.ts',
+      expect.objectContaining({ sessionId: 'test-session' }),
+      { uriTemplate: 'repo://files/{+path}', variables: { path: 'src/main.ts' } },
+    );
+  });
+
   it('prompt callback delegates to pipeline.getPrompt', async () => {
     mockRegistry.getAllPrompts.mockReturnValue([
       { name: 'greet', description: 'Greet', parameters: null },
@@ -1321,6 +1343,37 @@ describe('registerToolOnServer', () => {
       relatedRequestId: 'req-e1',
       signal: override,
     });
+  });
+
+  it('tool callback ties sampling and roots requests to the originating request', async () => {
+    const createMessage = vi.fn().mockResolvedValue({
+      role: 'assistant',
+      content: { type: 'text', text: 'ok' },
+      model: 'm',
+    });
+    const listRoots = vi.fn().mockResolvedValue({ roots: [{ uri: 'file:///w' }] });
+    Object.assign(mockServer.server as Record<string, unknown>, {
+      createMessage,
+      listRoots,
+      getClientCapabilities: () => ({ sampling: {}, roots: {} }),
+    });
+    // The session context only exposes the helpers when a server is attached.
+    ctx.createMessage = vi.fn() as never;
+    ctx.listRoots = vi.fn();
+
+    const tool = { name: 'ask', description: 'Ask', parameters: null };
+    registerToolOnServer(mockServer as never, tool as never, mockPipeline as never, ctx);
+    const callback = (mockServer.registerTool as ReturnType<typeof vi.fn>).mock.calls[0][2];
+    const signal = new AbortController().signal;
+    await callback({}, { signal, requestId: 'req-s9' });
+
+    const passedCtx = mockPipeline.callTool.mock.calls[0][2] as McpExecutionContext;
+    await passedCtx.createMessage?.({ messages: [], maxTokens: 1 });
+    await expect(passedCtx.listRoots?.()).resolves.toEqual([{ uri: 'file:///w' }]);
+
+    const related = { relatedRequestId: 'req-s9', signal };
+    expect(createMessage).toHaveBeenCalledWith({ messages: [], maxTokens: 1 }, related);
+    expect(listRoots).toHaveBeenCalledWith(undefined, related);
   });
 
   it('tool callback surfaces a URL-elicitation-required error as the SDK protocol error', async () => {

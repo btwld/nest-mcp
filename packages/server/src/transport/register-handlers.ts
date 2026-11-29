@@ -34,7 +34,7 @@ import type {
   RegisteredTool,
   TaskHandlerConfig,
 } from '../discovery/registry.service';
-import { buildCreateMessage } from '../execution/context.factory';
+import { buildCreateMessage, buildListRoots } from '../execution/context.factory';
 import type { ExecutionPipelineService } from '../execution/pipeline.service';
 import type { ResourceSubscriptionManager } from '../subscription/resource-subscription.manager';
 
@@ -285,6 +285,7 @@ export function registerToolOnServer(
         ...(streamContent ? { streamContent } : {}),
         elicit,
         ...(requestCtx.createMessage ? { createMessage: buildCreateMessage(server, related) } : {}),
+        ...(requestCtx.listRoots ? { listRoots: buildListRoots(server, related) } : {}),
       };
 
       try {
@@ -346,10 +347,15 @@ export function registerResourceTemplateOnServer(
     template.mimeType ? { mimeType: template.mimeType } : {},
     async (
       uri: URL,
-      _variables: Record<string, string>,
+      variables: Record<string, string | string[]>,
       extra: RequestAuthExtra & { signal: AbortSignal; requestId: string | number },
     ) => {
-      return pipeline.readResource(uri.href, withSignal(withRequestAuth(ctx, extra), extra));
+      // Hand over what the SDK matched, for template forms the built-in
+      // matcher does not parse.
+      return pipeline.readResource(uri.href, withSignal(withRequestAuth(ctx, extra), extra), {
+        uriTemplate: template.uriTemplate,
+        variables: variables ?? {},
+      });
     },
   );
 }

@@ -442,6 +442,52 @@ describe('McpExecutorService', () => {
   // --- listResources ---
 
   describe('listResources', () => {
+    it('includes size and annotations when declared, and omits them otherwise', async () => {
+      const annotations = {
+        audience: ['assistant' as const],
+        priority: 0.5,
+        lastModified: '2026-01-12T15:00:58Z',
+      };
+      registry.registerResource({
+        uri: 'file:///big.bin',
+        name: 'big',
+        size: 1024,
+        annotations,
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResource);
+      registry.registerResource({
+        uri: 'file:///plain.txt',
+        name: 'plain',
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResource);
+
+      const { items } = await executor.listResources();
+      const big = items.find((item) => item.uri === 'file:///big.bin');
+      const plain = items.find((item) => item.uri === 'file:///plain.txt');
+
+      expect(big).toMatchObject({ size: 1024, annotations });
+      expect(plain).not.toHaveProperty('size');
+      expect(plain).not.toHaveProperty('annotations');
+    });
+
+    it('keeps a size of zero', async () => {
+      registry.registerResource({
+        uri: 'file:///empty',
+        name: 'empty',
+        size: 0,
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResource);
+
+      const { items } = await executor.listResources();
+      expect(items[0]).toMatchObject({ size: 0 });
+    });
+
     it('formats resources with required and optional fields', async () => {
       registry.registerResource({
         uri: 'file:///config.json',
@@ -504,6 +550,23 @@ describe('McpExecutorService', () => {
   });
 
   // --- listResourceTemplates ---
+
+  describe('listResourceTemplates annotations', () => {
+    it('includes annotations when declared', async () => {
+      const annotations = { audience: ['user' as const] };
+      registry.registerResourceTemplate({
+        uriTemplate: 'file:///logs/{day}',
+        name: 'logs',
+        annotations,
+        methodName: 'read',
+        target: Object,
+        instance: { read: vi.fn() },
+      } as RegisteredResourceTemplate);
+
+      const { items } = await executor.listResourceTemplates();
+      expect(items[0]).toMatchObject({ uriTemplate: 'file:///logs/{day}', annotations });
+    });
+  });
 
   describe('listResourceTemplates', () => {
     it('formats resource templates with required and optional fields', async () => {
@@ -625,6 +688,85 @@ describe('McpExecutorService', () => {
 
       const result = await executor.readResource('file:///x', ctx);
       expect(result).toBe(directResult);
+    });
+
+    it('returns binary results as a base64 blob with the declared mime type', async () => {
+      registry.registerResource({
+        uri: 'file:///logo.png',
+        name: 'logo',
+        mimeType: 'image/png',
+        methodName: 'getLogo',
+        target: Object,
+        instance: { getLogo: vi.fn().mockResolvedValue(Buffer.from([0x89, 0x50, 0x4e, 0x47])) },
+      } as RegisteredResource);
+
+      const result = await executor.readResource('file:///logo.png', ctx);
+      expect(result).toEqual({
+        contents: [{ uri: 'file:///logo.png', mimeType: 'image/png', blob: 'iVBORw==' }],
+      });
+    });
+
+    it('attaches the declared mime type to text results', async () => {
+      registry.registerResource({
+        uri: 'file:///notes.md',
+        name: 'notes',
+        mimeType: 'text/markdown',
+        methodName: 'getNotes',
+        target: Object,
+        instance: { getNotes: vi.fn().mockResolvedValue('# Notes') },
+      } as RegisteredResource);
+
+      const result = await executor.readResource('file:///notes.md', ctx);
+      expect(result).toEqual({
+        contents: [{ uri: 'file:///notes.md', mimeType: 'text/markdown', text: '# Notes' }],
+      });
+    });
+
+    it('uses the variables matched by the SDK for templates the built-in matcher cannot parse', async () => {
+      const handler = vi.fn().mockResolvedValue('file body');
+      registry.resourceTemplates.set('repo://files/{+path}', {
+        uriTemplate: 'repo://files/{+path}',
+        name: 'repo-file',
+        methodName: 'read',
+        target: Object,
+        instance: { read: handler },
+      } as RegisteredResourceTemplate);
+
+      const result = await executor.readResource('repo://files/src/main.ts', ctx, {
+        uriTemplate: 'repo://files/{+path}',
+        variables: { path: 'src/main.ts', tags: ['a', 'b'] },
+      });
+
+      expect(handler).toHaveBeenCalledWith(
+        expect.any(URL),
+        { path: 'src/main.ts', tags: 'a,b' },
+        ctx,
+      );
+      expect(result.contents[0]?.text).toBe('file body');
+    });
+
+    it('prefers the built-in matcher, and ignores an SDK match for another template', async () => {
+      const handler = vi.fn().mockResolvedValue('user data');
+      registry.resourceTemplates.set('file:///users/{userId}', {
+        uriTemplate: 'file:///users/{userId}',
+        name: 'user',
+        methodName: 'getUser',
+        target: Object,
+        instance: { getUser: handler },
+      } as RegisteredResourceTemplate);
+
+      await executor.readResource('file:///users/42', ctx, {
+        uriTemplate: 'file:///users/{userId}',
+        variables: { userId: 'from-sdk' },
+      });
+      expect(handler).toHaveBeenCalledWith(expect.any(URL), { userId: '42' }, ctx);
+
+      await expect(
+        executor.readResource('other://thing', ctx, {
+          uriTemplate: 'other://{+rest}',
+          variables: { rest: 'thing' },
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
     });
 
     it('serializes non-string/non-contents results to JSON', async () => {

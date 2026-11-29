@@ -7,6 +7,7 @@ import {
 } from '@nest-mcp/common';
 import type { McpExecutionContext, McpModuleOptions } from '@nest-mcp/common';
 import { mockMcpContext } from '../testing/mock-context';
+import { McpExecutorService } from './executor.service';
 import { ExecutionPipelineService } from './pipeline.service';
 import { McpRequestContextService } from './request-context.service';
 
@@ -40,6 +41,11 @@ describe('ExecutionPipelineService', () => {
       listPrompts: vi.fn().mockResolvedValue([]),
       readResource: vi.fn().mockResolvedValue({ contents: [{ uri: 'x', text: 'data' }] }),
       getPrompt: vi.fn().mockResolvedValue({ messages: [] }),
+      // List-entry shaping is the executor's; use the real mappers so the
+      // filtered lists are checked against the actual entry shape.
+      toResourceEntry: vi.fn(McpExecutorService.prototype.toResourceEntry),
+      toResourceTemplateEntry: vi.fn(McpExecutorService.prototype.toResourceTemplateEntry),
+      toPromptEntry: vi.fn(McpExecutorService.prototype.toPromptEntry),
     };
 
     registry = {
@@ -236,7 +242,16 @@ describe('ExecutionPipelineService', () => {
 
       await pipeline.readResource('file:///data', ctx);
 
-      expect(executor.readResource).toHaveBeenCalledWith('file:///data', ctx);
+      expect(executor.readResource).toHaveBeenCalledWith('file:///data', ctx, undefined);
+    });
+
+    it('passes the template match from the SDK on to the executor', async () => {
+      registry.getResource.mockReturnValue(undefined);
+      const sdkMatch = { uriTemplate: 'repo://files/{+path}', variables: { path: 'a/b' } };
+
+      await pipeline.readResource('repo://files/a/b', ctx, sdkMatch);
+
+      expect(executor.readResource).toHaveBeenCalledWith('repo://files/a/b', ctx, sdkMatch);
     });
 
     it('calls authGuard when resource is found in registry', async () => {
