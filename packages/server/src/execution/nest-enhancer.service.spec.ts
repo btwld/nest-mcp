@@ -177,6 +177,26 @@ describe('McpNestEnhancerService', () => {
       expect(creator.create.mock.calls[1][5]).toBe(second);
     });
 
+    it.each([
+      ['singleton', undefined],
+      ['scoped', { id: 1 }],
+    ])(
+      'resolves the enhancers of a %s provider on behalf of the wrapper that owns it',
+      async (_scope, contextId) => {
+        const { service, creator } = makeService();
+
+        await service.invoke(
+          { ...targetOf('tool', 'forecast'), contextId, inquirerId: 'wrapper-1' },
+          { kind: 'tool', name: 'forecast' },
+          [{ city: 'Lisbon' }, ctx],
+        );
+
+        const [, , , , , builtUnder, inquirerId] = creator.create.mock.calls[0] as unknown[];
+        expect(builtUnder).toBe(contextId);
+        expect(inquirerId).toBe('wrapper-1');
+      },
+    );
+
     it('identifies the running capability to enhancers', async () => {
       const { service, creator } = makeService();
       const seen: Array<{ kind: string; name: string; args: unknown; context: unknown }> = [];

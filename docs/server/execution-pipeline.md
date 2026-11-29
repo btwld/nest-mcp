@@ -314,7 +314,7 @@ The same guard also still runs for the HTTP request that carries the MCP message
 
 ### Limitations
 
-- **Request- or transient-scoped application-level enhancers** (`{ provide: APP_GUARD, useClass: X, scope: Scope.REQUEST }`) are only instantiated by Nest for controllers. Rather than skip them for MCP calls, the application refuses to start while `nestEnhancers` is on. Request-scoped enhancers attached to a method or class are supported.
+- **Request- or transient-scoped application-level enhancers** (`{ provide: APP_GUARD, useClass: X, scope: Scope.REQUEST }`) are only instantiated by Nest for controllers. Rather than skip them for MCP calls, the application refuses to start while `nestEnhancers` is on. Request- and transient-scoped enhancers attached to a method or class are supported.
 - **Enhancers referenced by class** (`@UseGuards(MyGuard)`) are resolved from the module that lists the capability's provider class in `providers` (`McpModule.forFeature([OrderTools])` does). If the provider is registered under a custom token (`{ provide: TOKEN, useClass: OrderTools }`), Nest cannot resolve them, and the call fails instead of running unguarded.
 - **Capabilities registered through the dynamic builders** have no class or method to decorate. Application-level guards, interceptors and filters apply to them; pipes do not.
 

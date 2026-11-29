@@ -71,6 +71,8 @@ interface ResolvedBinding {
   instance: Record<string, unknown>;
   /** Set when the provider is request-scoped and was resolved for this call. */
   contextId?: ContextId;
+  /** Id of the instance wrapper that owns the provider, when known. */
+  inquirerId?: string;
 }
 
 /**
@@ -160,7 +162,7 @@ export class McpExecutorService {
     label: string,
     ctx?: McpExecutionContext,
   ): Promise<ResolvedBinding> {
-    if (binding.instance) return { instance: binding.instance };
+    if (binding.instance) return { instance: binding.instance, inquirerId: binding.inquirerId };
     if (binding.scopedTarget && this.moduleRef) {
       const contextId = ContextIdFactory.create();
       if (ctx?.request) {
@@ -171,7 +173,7 @@ export class McpExecutorService {
         contextId,
         { strict: false },
       );
-      return { instance, contextId };
+      return { instance, contextId, inquirerId: binding.inquirerId };
     }
     throw new ToolExecutionError(
       label,
@@ -188,6 +190,8 @@ export class McpExecutorService {
    * then the handler, with exception filters around all of it); the invoker
    * is cached per capability for singleton providers and rebuilt per call for
    * request-scoped ones, under the context id the provider was resolved with.
+   * Either way enhancers are looked up on behalf of the wrapper that owns the
+   * provider, which is how Nest finds its transient-scoped ones.
    */
   private async invokeHandler(
     layout: McpHandlerLayout,
@@ -196,9 +200,17 @@ export class McpExecutorService {
     args: unknown[],
     ctx: McpExecutionContext,
   ): Promise<unknown> {
-    const { instance, contextId } = await this.resolveBinding(capability, call.name, ctx);
+    const { instance, contextId, inquirerId } = await this.resolveBinding(
+      capability,
+      call.name,
+      ctx,
+    );
     if (this.enhancers) {
-      return this.enhancers.invoke({ layout, capability, instance, contextId }, call, args);
+      return this.enhancers.invoke(
+        { layout, capability, instance, contextId, inquirerId },
+        call,
+        args,
+      );
     }
     const handler = instance[capability.methodName] as
       // biome-ignore lint/complexity/noBannedTypes: dynamic method call

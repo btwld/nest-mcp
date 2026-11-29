@@ -49,6 +49,12 @@ export interface McpEnhancedTarget {
    * resolve against the same context.
    */
   contextId?: ContextId;
+  /**
+   * Id of the instance wrapper that owns the provider. Nest creates the
+   * provider's transient-scoped enhancers under this id, and returns a
+   * never-constructed instance to a lookup that leaves it out.
+   */
+  inquirerId?: string;
 }
 
 type EnhancedHandler = (...args: unknown[]) => Promise<unknown>;
@@ -199,7 +205,7 @@ export class McpNestEnhancerService implements OnApplicationBootstrap {
   }
 
   private createInvoker(target: McpEnhancedTarget): EnhancedHandler {
-    const { instance, contextId } = target;
+    const { instance, contextId, inquirerId } = target;
     const { methodName } = target.capability;
     const callback = instance[methodName];
     if (typeof callback !== 'function') {
@@ -215,7 +221,7 @@ export class McpNestEnhancerService implements OnApplicationBootstrap {
       paramsKey,
       paramsKey ? handlerParamsFactory : undefined,
       contextId,
-      undefined,
+      inquirerId,
       { guards: true, interceptors: true, filters: true },
       MCP_CONTEXT_TYPE,
     );

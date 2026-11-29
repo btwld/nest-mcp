@@ -135,6 +135,18 @@ describe('McpRegistryService', () => {
   });
 
   describe('registerProvider', () => {
+    it('keeps the id of the instance wrapper that owns the provider', () => {
+      registry.registerProvider(new TestTools(), 'wrapper-1');
+
+      expect(registry.getTool('myTool')?.inquirerId).toBe('wrapper-1');
+    });
+
+    it('omits the wrapper id when none is given', () => {
+      registry.registerProvider(new TestTools());
+
+      expect(registry.getTool('myTool')).not.toHaveProperty('inquirerId');
+    });
+
     it('scans @Tool methods and registers them', () => {
       const instance = new TestTools();
       registry.registerProvider(instance);
@@ -929,6 +941,20 @@ describe('McpRegistryService', () => {
       reg.registerProviderClass(TestTools, TestTools);
 
       expect(reg.getTool('myTool')?.scopedToken).toBeUndefined();
+    });
+
+    it('keeps the id of the instance wrapper that owns the provider', () => {
+      const reg = new McpRegistryService();
+      reg.registerProviderClass(TestTools, TestTools, 'wrapper-1');
+
+      expect(reg.getTool('myTool')?.inquirerId).toBe('wrapper-1');
+    });
+
+    it('omits the wrapper id when none is given', () => {
+      const reg = new McpRegistryService();
+      reg.registerProviderClass(TestTools);
+
+      expect(reg.getTool('myTool')).not.toHaveProperty('inquirerId');
     });
 
     it('ignores values that are not classes', () => {

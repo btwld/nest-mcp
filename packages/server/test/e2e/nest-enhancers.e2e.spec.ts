@@ -227,6 +227,35 @@ class TenantStampInterceptor implements NestInterceptor {
   }
 }
 
+// ---- Transient-scoped enhancers ----
+
+@Injectable()
+class Signer {
+  sign(value: string): string {
+    return `${value} [signed]`;
+  }
+}
+
+/** Nest creates one instance per provider that uses it, and it needs its dependency to work. */
+@Injectable({ scope: Scope.TRANSIENT })
+class TransientAuditGuard implements CanActivate {
+  constructor(private readonly signer: Signer) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    trace.push(this.signer.sign(`audit:${McpArgumentsHost.create(context).getName()}`));
+    return true;
+  }
+}
+
+@Injectable({ scope: Scope.TRANSIENT })
+class TransientSignInterceptor implements NestInterceptor {
+  constructor(private readonly signer: Signer) {}
+
+  intercept(_context: ExecutionContext, next: CallHandler) {
+    return next.handle().pipe(map((value) => this.signer.sign(String(value))));
+  }
+}
+
 // ---- Capabilities ----
 
 @Injectable()
@@ -355,6 +384,28 @@ class StampedTools {
   }
 }
 
+/** Request-scoped provider whose enhancers are transient-scoped. */
+@Injectable({ scope: Scope.REQUEST })
+@UseInterceptors(TransientSignInterceptor)
+class SignedTools {
+  @Tool({ name: 'signed', description: 'Signed on every call', parameters: z.object({}) })
+  @UseGuards(TransientAuditGuard)
+  signed() {
+    return 'contract';
+  }
+}
+
+/** Default-scoped provider whose enhancers are transient-scoped. */
+@Injectable()
+@UseInterceptors(TransientSignInterceptor)
+class SealedTools {
+  @Tool({ name: 'sealed', description: 'Signed once and for all', parameters: z.object({}) })
+  @UseGuards(TransientAuditGuard)
+  sealed() {
+    return 'deed';
+  }
+}
+
 function appMetadata(nestEnhancers: boolean | undefined): ModuleMetadata {
   return {
     imports: [
@@ -370,6 +421,9 @@ function appMetadata(nestEnhancers: boolean | undefined): ModuleMetadata {
       WrappedTools,
       TenantTools,
       StampedTools,
+      SignedTools,
+      SealedTools,
+      Signer,
       ErrorFormatter,
       { provide: APP_GUARD, useClass: AppGuard },
     ],
@@ -585,6 +639,31 @@ describe('NestJS enhancers e2e', () => {
         } finally {
           await acme.close();
         }
+      });
+    });
+
+    describe('transient-scoped enhancers', () => {
+      it('gives the enhancers of a default-scoped provider their dependencies', async () => {
+        const result = await client.callTool({ name: 'sealed', arguments: {} });
+
+        expect(result.isError).toBeFalsy();
+        expect(textOf(result)).toBe('deed [signed]');
+        expect(mcpTrace()).toEqual(['app-guard:mcp:tool:sealed', 'audit:sealed [signed]']);
+      });
+
+      it('gives the enhancers of a request-scoped provider their dependencies', async () => {
+        const first = await client.callTool({ name: 'signed', arguments: {} });
+        const second = await client.callTool({ name: 'signed', arguments: {} });
+
+        expect(first.isError).toBeFalsy();
+        expect(textOf(first)).toBe('contract [signed]');
+        expect(textOf(second)).toBe('contract [signed]');
+        expect(mcpTrace()).toEqual([
+          'app-guard:mcp:tool:signed',
+          'audit:signed [signed]',
+          'app-guard:mcp:tool:signed',
+          'audit:signed [signed]',
+        ]);
       });
     });
   });

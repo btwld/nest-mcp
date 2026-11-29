@@ -53,14 +53,14 @@ export class McpScannerService implements OnModuleInit {
 
         if (isStatic && instance?.constructor) {
           if (this.hasAnyMcpDecorator(Object.getPrototypeOf(instance))) {
-            this.registry.registerProvider(instance);
+            this.registry.registerProvider(instance, wrapper?.id);
           }
         } else if (typeof metatype === 'function' && metatype.prototype) {
           // Scoped providers have no usable boot-time instance — register the
-          // class (and the token it is provided under) so the executor
-          // resolves a fresh one per call.
+          // class (with the token it is provided under and the id of its
+          // wrapper) so the executor resolves a fresh one per call.
           if (this.hasAnyMcpDecorator(metatype.prototype)) {
-            this.registry.registerProviderClass(metatype, token);
+            this.registry.registerProviderClass(metatype, token, wrapper?.id);
           }
         }
       }

@@ -186,6 +186,17 @@ describe('McpExecutorService with nestEnhancers', () => {
         expect(creator.create).toHaveBeenCalledTimes(1);
       });
 
+      it('looks up enhancers on behalf of the wrapper that owns a singleton provider', async () => {
+        const { registry, creator, executor } = setup();
+        registerTool(registry, vi.fn().mockResolvedValue('hello'), { inquirerId: 'wrapper-1' });
+
+        await executor.callTool('greet', {}, ctx);
+
+        const [, , , , , contextId, inquirerId] = creator.create.mock.calls[0] as unknown[];
+        expect(contextId).toBeUndefined();
+        expect(inquirerId).toBe('wrapper-1');
+      });
+
       it('rebuilds the invoker per call for scoped providers, under the resolution context id', async () => {
         class ScopedTool {
           greet(args: { name: string }) {
@@ -203,6 +214,7 @@ describe('McpExecutorService with nestEnhancers', () => {
           methodName: 'greet',
           target: ScopedTool,
           scopedTarget: ScopedTool,
+          inquirerId: 'wrapper-1',
         } as RegisteredTool);
         const request = { headers: {} };
 
@@ -221,6 +233,8 @@ describe('McpExecutorService with nestEnhancers', () => {
         expect(builtUnder[0]).toBeDefined();
         expect(builtUnder[0]).not.toBe(builtUnder[1]);
         expect(moduleRef.registerRequestByContextId).toHaveBeenCalledWith(request, builtUnder[0]);
+        const inquirers = creator.create.mock.calls.map((call) => (call as unknown[])[6]);
+        expect(inquirers).toEqual(['wrapper-1', 'wrapper-1']);
       });
 
       it('answers invalid input with an isError result before reaching the enhancers', async () => {
