@@ -5,7 +5,7 @@ Backend-neutral observability for Nest MCP clients, servers, and gateways. The p
 ## Install
 
 ```sh
-pnpm add @nest-mcp/observability@alpha
+pnpm add @nest-mcp/observability
 ```
 
 ## Safety defaults

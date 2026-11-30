@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to this project will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases follow Semantic Versioning after accounting for the additional instability of alpha versions.
+All notable changes to this project will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases follow Semantic Versioning.
 
 ## [Unreleased]
 
@@ -27,8 +27,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
-- The 2.x line is developed on `main`; the 1.x line moves to the `v1` branch. npm `latest` stays
-  on 1.x while 2.x publishes under `alpha`.
+- The 2.x line is developed on `main`; the 1.x line moves to the `v1` branch.
+- The 2.x line releases stable versions: `2.0.0` is published under the default `latest` dist-tag
+  and the line follows Semantic Versioning from there. The 1.x line remains installable with a `1`
+  version range.
 - Validated against MCP TypeScript SDK `2.4.0` (`@modelcontextprotocol/node` `2.1.2`) and NestJS `12.6.3`.
 
 - Renamed Nest capability decorators to `Tool`, `Prompt`, `Resource`, and `Targets`, with matching unprefixed option and decorator types. Module and runtime names remain MCP-qualified.
@@ -36,7 +38,3 @@ All notable changes to this project will be documented in this file. The format 
 ### Planned
 
 - Vendor-specific OpenTelemetry bindings, distributed event-bus and cache implementations, and external policy-engine adapters.
-
-## [2.0.0-alpha.0] - Unreleased
-
-Initial 2.x alpha. This version has not been declared stable and may receive breaking API changes before publication.

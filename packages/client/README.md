@@ -4,8 +4,7 @@ A production-oriented, framework-neutral MCP client runtime for Node.js. It mana
 upstream servers while keeping the official `@modelcontextprotocol/client` v2 `Client` available
 for advanced protocol features.
 
-This package is alpha. It targets Node.js 22.13 or newer, ESM, TypeScript 7, and the official MCP
-client SDK `>=2 <3`.
+It targets Node.js 22.13 or newer, ESM, TypeScript 7, and the official MCP client SDK `>=2 <3`.
 
 ## What it provides
 
@@ -27,7 +26,7 @@ client SDK `>=2 <3`.
 ## Install
 
 ```sh
-pnpm add @nest-mcp/client@alpha @modelcontextprotocol/client@2
+pnpm add @nest-mcp/client @modelcontextprotocol/client@2
 ```
 
 ## HTTP runtime

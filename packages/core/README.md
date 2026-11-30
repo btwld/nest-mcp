@@ -2,8 +2,6 @@
 
 Framework-neutral runtime primitives for building MCP clients, servers, gateways, and NestJS adapters. This package deliberately has no dependency on NestJS or an MCP SDK; adapters translate their SDK-specific calls into these stable operation primitives.
 
-> This package is alpha. Public APIs may change before the first stable release.
-
 ## What it provides
 
 - Immutable operation context and metadata with correlation, cancellation, principal, and attribute propagation.
@@ -17,7 +15,7 @@ Framework-neutral runtime primitives for building MCP clients, servers, gateways
 ## Installation
 
 ```sh
-pnpm add @nest-mcp/core@alpha
+pnpm add @nest-mcp/core
 ```
 
 ## Compose an operation pipeline

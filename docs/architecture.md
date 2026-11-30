@@ -247,8 +247,8 @@ name and URI codecs, discovery cache, authorization-context
 resolver, middleware, lifecycle observer, and observer-error reporter are likewise singleton
 provider tokens. Nest resolves and binds these collaborators once during bootstrap; raw callback
 objects remain the direct-construction API of `@nest-mcp/gateway`. A missing client module, unknown
-client, or missing collaborator provider fails during bootstrap. Gateway servers are dedicated in
-this alpha because official list/call/read handlers and list-change/subscription capability bits are
+client, or missing collaborator provider fails during bootstrap. Gateway servers are dedicated
+because official list/call/read handlers and list-change/subscription capability bits are
 server-wide; Nest rejects decorated local handlers targeting the same server instead of advertising
 semantics the combined server cannot honor. `McpRuntimeService.gateway(serverName)` retains the
 operational gateway for cache invalidation and inspection.

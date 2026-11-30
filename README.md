@@ -1,31 +1,30 @@
 # Nest MCP
 
-Nest MCP is an alpha-stage Model Context Protocol runtime for NestJS applications, gateways, and agent hosts. It builds on the official MCP TypeScript SDK v2 while adding package boundaries for multi-server client operation, per-request servers, Nest dependency injection, middleware, authorization, and observability.
+Nest MCP is a Model Context Protocol runtime for NestJS applications, gateways, and agent hosts. It builds on the official MCP TypeScript SDK v2 while adding package boundaries for multi-server client operation, per-request servers, Nest dependency injection, middleware, authorization, and observability.
 
 The primary use case is an artifact or agent runtime that needs to expose trusted application capabilities and consume many MCP servers through one controlled NestJS layer. The runtime is intended to make authentication, authorization, routing, lifecycle ownership, and telemetry explicit rather than hiding them behind a global SDK singleton.
 
 > [!NOTE]
-> Looking for the stable 1.x line, built on the v1 MCP TypeScript SDK for NestJS 10, 11, and 12? It
-> is maintained on the [`v1`](https://github.com/btwld/nest-mcp/tree/v1) branch and is what the
-> `latest` dist-tag on npm resolves to. The 2.x packages described here publish under `alpha`.
+> Looking for the 1.x line, built on the v1 MCP TypeScript SDK for NestJS 10, 11, and 12? It is
+> maintained on the [`v1`](https://github.com/btwld/nest-mcp/tree/v1) branch. Install it with a
+> `1` version range, for example `@nest-mcp/server@1`.
 
-> [!WARNING]
-> This repository currently targets stable NestJS `12.6.3`, TypeScript `7.0.2`, MCP SDK `2.4.0`, and Node.js `>=22.13.0`. Every 2.x package is still an alpha prerelease, so expect breaking changes while these packages evolve.
+The 2.x line is stable and follows Semantic Versioning. It targets NestJS `12.6.3`, TypeScript `7.0.2`, MCP SDK `2.4.0`, and Node.js `>=22.13.0`.
 
 ## Packages
 
-| Package                   | Responsibility                                                                                                                                      | Status      |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `@nest-mcp/core`          | Framework-neutral operation context, middleware, authorization decisions, and lifecycle observation                                                 | Implemented |
-| `@nest-mcp/client`        | Named v2 client runtime, strict outbound OAuth, isolated leases, transports, typed requests, managed listening, and middleware                      | Implemented |
-| `@nest-mcp/manager`       | Framework-neutral bounded ownership and lifecycle for opaque, dynamically resolved MCP client generations                                           | Implemented |
-| `@nest-mcp/conformance`   | Framework-neutral bounded probe execution, immutable reports, hostile-value capture, fingerprints, and catalog-drift digests                        | Alpha       |
-| `@nest-mcp/server`        | Framework-neutral per-request server runtime, feature registry, web-standard/Node/stdio serving, and OAuth resource-server wrapper                  | Implemented |
-| `@nest-mcp/apps`          | Stable MCP Apps server metadata, validation, decorator/native fragments, capability advertisement, and direct-server feature composition            | Alpha       |
-| `@nest-mcp/gateway`       | Tool, prompt, resource, resource-template, and completion projection with policy enforcement and auth-scoped discovery caching                      | Implemented |
-| `@nest-mcp/auth`          | OAuth toolkit: Client ID Metadata Document resolution, SSRF-hardened discovery fetch, bounded token stores, and asymmetric JWT issuing/verification | Alpha       |
-| `@nest-mcp/observability` | Backend-neutral structured logging, metrics, tracing, bounded attributes, and redaction policies                                                    | Implemented |
-| `@nest-mcp/nestjs`        | NestJS module, decorators, validated handler pipelines, named client integration, dependency injection, and application lifecycle                   | Implemented |
+| Package                   | Responsibility                                                                                                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@nest-mcp/core`          | Framework-neutral operation context, middleware, authorization decisions, and lifecycle observation                                                 |
+| `@nest-mcp/client`        | Named v2 client runtime, strict outbound OAuth, isolated leases, transports, typed requests, managed listening, and middleware                      |
+| `@nest-mcp/manager`       | Framework-neutral bounded ownership and lifecycle for opaque, dynamically resolved MCP client generations                                           |
+| `@nest-mcp/conformance`   | Framework-neutral bounded probe execution, immutable reports, hostile-value capture, fingerprints, and catalog-drift digests                        |
+| `@nest-mcp/server`        | Framework-neutral per-request server runtime, feature registry, web-standard/Node/stdio serving, and OAuth resource-server wrapper                  |
+| `@nest-mcp/apps`          | Stable MCP Apps server metadata, validation, decorator/native fragments, capability advertisement, and direct-server feature composition            |
+| `@nest-mcp/gateway`       | Tool, prompt, resource, resource-template, and completion projection with policy enforcement and auth-scoped discovery caching                      |
+| `@nest-mcp/auth`          | OAuth toolkit: Client ID Metadata Document resolution, SSRF-hardened discovery fetch, bounded token stores, and asymmetric JWT issuing/verification |
+| `@nest-mcp/observability` | Backend-neutral structured logging, metrics, tracing, bounded attributes, and redaction policies                                                    |
+| `@nest-mcp/nestjs`        | NestJS module, decorators, validated handler pipelines, named client integration, dependency injection, and application lifecycle                   |
 
 The dependency graph keeps protocol/runtime code below the Nest adapter:
 
@@ -56,15 +55,13 @@ flowchart BT
 
 ## Install
 
-The packages currently publish on the `alpha` dist-tag. Install the NestJS integration with its
-required peers:
+Install the NestJS integration with its required peers:
 
 ```sh
-pnpm add @nest-mcp/nestjs@alpha @modelcontextprotocol/client@2 @modelcontextprotocol/core@2 @modelcontextprotocol/node@2 @modelcontextprotocol/server@2 @nestjs/common@12 @nestjs/core@12 reflect-metadata rxjs zod@^4.4.3
+pnpm add @nest-mcp/nestjs @modelcontextprotocol/client@2 @modelcontextprotocol/core@2 @modelcontextprotocol/node@2 @modelcontextprotocol/server@2 @nestjs/common@12 @nestjs/core@12 reflect-metadata rxjs zod@^4.4.3
 ```
 
-Framework-neutral applications can instead install the individual `@nest-mcp/*@alpha` packages
-they use.
+Framework-neutral applications can instead install the individual `@nest-mcp/*` packages they use.
 
 ## MCP manager applications
 
@@ -207,7 +204,7 @@ export class AgentGatewayModule {}
 ```
 
 The declarative gateway owns the server-wide tool, prompt, resource, and completion handlers.
-Gateway servers are therefore dedicated in this alpha: put local/decorated capabilities on a
+Gateway servers are therefore dedicated: put local/decorated capabilities on a
 separate named server rather than composing semantics that cannot be honored for every projected
 capability.
 
