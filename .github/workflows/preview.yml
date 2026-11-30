@@ -4,6 +4,11 @@ name: Preview release
 on:
   workflow_dispatch:
 
+# This job checks out, builds, and hands the packages to pkg.pr.new; it never
+# writes to the repository, so its token is read-only.
+permissions:
+  contents: read
+
 jobs:
   preview:
     runs-on: ubuntu-latest
