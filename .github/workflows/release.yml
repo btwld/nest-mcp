@@ -3,64 +3,48 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+concurrency: release-${{ github.ref }}
 
 jobs:
   release:
-    name: Release
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      id-token: write
+    # No `environment` here: each package's npm trusted publisher is bound to
+    # this repository and workflow file without one, and the 1.x workflow on
+    # `v1` shares those publishers, so both jobs present the same identity.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: pnpm/setup@v2
         with:
-          fetch-depth: 0
-
-      - uses: pnpm/action-setup@v4
-
-      # Publishing uses npm trusted publishing (OIDC): no npm token is stored
-      # or passed to this job. It needs Node 22.14+ and npm 11.5.1+, and the
-      # release build deliberately runs without a dependency cache.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-
-      - name: Require an npm that supports trusted publishing
-        run: |
-          version="$(npm --version)"
-          echo "npm $version"
-          node -e '
-            const [major, minor, patch] = process.argv[1].split(".").map(Number);
-            const supported = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
-            if (!supported) {
-              console.error(`npm ${process.argv[1]} is too old: trusted publishing needs 11.5.1 or newer`);
-              process.exit(1);
-            }
-          ' "$version"
-
+          install: false
+      # Never set `registry-url` here: setup-node would write an auth-token
+      # entry that takes precedence over npm trusted publishing.
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - name: Require pnpm with native OIDC publishing
+        run: >-
+          node -e 'const [a,b]=require("child_process").execSync("pnpm --version").toString().trim().split(".").map(Number);if(a<11||(a===11&&b<11))throw new Error("pnpm >=11.11 required")'
       - run: pnpm install --frozen-lockfile
-
-      - name: Create Release PR or Publish
+      - run: pnpm run verify
+      - name: Create release PR or publish to npm
         id: changesets
-        uses: changesets/action@v1
+        uses: changesets/action@8488615a623b1b9c987934bb89eae8af6a946ac1 # v2.1.1
         with:
-          publish: pnpm release
-          version: pnpm run version
-          title: "chore: release packages"
-          commit: "chore: release packages"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          publish-script: pnpm run release
+          version-script: pnpm run release:version
+          pr-title: "chore: release packages"
+          commit-message: "chore: release packages"
+          create-github-releases: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # No NPM_TOKEN / NODE_AUTH_TOKEN: npm authenticates with the job's
-          # OIDC identity (`id-token: write`) against the trusted publisher
-          # configured for each package, and attaches provenance.
-          NPM_CONFIG_PROVENANCE: true
-
       # GitHub Actions may not open pull requests in this repository, so when
       # there are changesets the step above pushes the release branch and then
       # fails. Turn that failure into an instruction with a link.
@@ -93,3 +77,16 @@ jobs:
             echo
             echo "Its checks run once it is open; merging it publishes the packages."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Reconcile package tags
+        if: always()
+        run: |
+          for MANIFEST in packages/*/package.json; do
+            NAME=$(node -p "require('./$MANIFEST').name")
+            VERSION=$(node -p "require('./$MANIFEST').version")
+            PRIVATE=$(node -p "require('./$MANIFEST').private === true")
+            if [ "$PRIVATE" = "true" ]; then continue; fi
+            TAG="$NAME@$VERSION"
+            if npm view "$NAME@$VERSION" version > /dev/null 2>&1; then
+              git tag "$TAG" 2> /dev/null && git push origin "$TAG" || true
+            fi
+          done
