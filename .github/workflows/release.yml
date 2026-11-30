@@ -4,9 +4,12 @@ on:
   push:
     branches: [v1]
 
+# A run in progress is never cancelled: a push that lands while it is
+# publishing must not stop it halfway. Later pushes wait for it, and only the
+# newest waiting run is kept.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   release:
