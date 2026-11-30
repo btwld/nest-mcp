@@ -37,6 +37,8 @@ const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 const DEFAULT_ORPHAN_GRACE_MS = 300_000;
+/** Suffix of the per-record lock that serializes expiry-driven removal across instances. */
+const RECLAIM_SUFFIX = ".reclaim";
 
 /**
  * Filesystem-backed store for single-node persistence. Values should already be
@@ -44,7 +46,9 @@ const DEFAULT_ORPHAN_GRACE_MS = 300_000;
  * confidentiality. Files are created owner-only in an owner-only directory.
  * Keys are hashed into filenames (path-traversal- and collision-safe). Every
  * artifact becomes visible only once fully written, and `take`/`setIfAbsent`
- * are single-winner across processes via `rename`/`link`.
+ * are single-winner across processes via `rename`/`link`. An expired record is
+ * only ever removed under an exclusive per-record lock file, after re-reading
+ * it, so one instance cannot unlink a replacement another instance just wrote.
  */
 export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenance {
 	readonly #directory: string;
@@ -78,7 +82,7 @@ export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenanc
 		const record = await readRecord(path);
 		if (record === undefined || record.value === undefined) return undefined;
 		if (record.value.expiresAt <= this.#now()) {
-			await rm(path, { force: true });
+			await this.#removeIfExpired(path);
 			return undefined;
 		}
 		return record.value.value;
@@ -119,20 +123,61 @@ export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenanc
 				if (!isErrno(error, "EEXIST")) throw error;
 				// An occupant exists. Only replace it if it is actually expired/corrupt,
 				// and never move a live record aside (which would open a claim window).
-				const occupant = await readRecord(path);
-				const live = occupant?.value !== undefined && occupant.value.expiresAt > this.#now();
-				if (live) return false;
-				await rm(path, { force: true });
-				try {
-					await link(temp, path);
-					return true;
-				} catch (retryError) {
-					if (isErrno(retryError, "EEXIST")) return false; // a concurrent writer won
-					throw retryError;
-				}
+				if (this.#isLive(await readRecord(path))) return false;
+				// Unlinking by path is only safe while no other instance can do the
+				// same from an older read, so the removal happens under the record's
+				// reclaim lock. A busy lock means another instance is replacing the
+				// record right now; it, or whoever it finds there, is the winner.
+				const replaced = await this.#withReclaimLock(path, async () => {
+					if (this.#isLive(await readRecord(path))) return false;
+					await rm(path, { force: true });
+					try {
+						await link(temp, path);
+						return true;
+					} catch (retryError) {
+						if (isErrno(retryError, "EEXIST")) return false; // a concurrent writer won
+						throw retryError;
+					}
+				});
+				return replaced ?? false;
 			} finally {
 				await rm(temp, { force: true });
 			}
+		});
+	}
+
+	#isLive(record: RecordRead | undefined): boolean {
+		return record?.value !== undefined && record.value.expiresAt > this.#now();
+	}
+
+	/**
+	 * Runs `fn` while holding the record's reclaim lock, or returns `undefined`
+	 * without running it when another instance holds the lock. The lock is an
+	 * exclusively created file, so it is honoured across processes. A holder
+	 * that crashes leaves it behind until `sweep` reclaims it by age; until
+	 * then the expired record stays in place and `setIfAbsent` keeps answering
+	 * `false` for that key, which fails closed for single-use tombstones.
+	 */
+	async #withReclaimLock<T>(path: string, fn: () => Promise<T>): Promise<T | undefined> {
+		const lock = `${path}${RECLAIM_SUFFIX}`;
+		try {
+			await writeFile(lock, "", { flag: "wx", mode: FILE_MODE });
+		} catch (error) {
+			if (isErrno(error, "EEXIST")) return undefined;
+			throw error;
+		}
+		try {
+			return await fn();
+		} finally {
+			await rm(lock, { force: true });
+		}
+	}
+
+	/** Removes the record at `path` if a fresh read under the reclaim lock still finds it expired. */
+	async #removeIfExpired(path: string): Promise<void> {
+		await this.#withReclaimLock(path, async () => {
+			const record = await readRecord(path);
+			if (record !== undefined && !this.#isLive(record)) await rm(path, { force: true });
 		});
 	}
 
@@ -187,15 +232,16 @@ export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenanc
 			entries.map(async (name) => {
 				const path = join(this.#directory, name);
 				if (name.endsWith(".rec")) {
-					const record = await readRecord(path);
-					if (record === undefined || record.value === undefined || record.value.expiresAt <= now) {
-						await rm(path, { force: true });
-					}
+					if (!this.#isLive(await readRecord(path))) await this.#removeIfExpired(path);
 					return;
 				}
-				// Reclaim crash-orphaned staging files by age, never immediately (a
-				// concurrent take/set may still hold one between its rename and read).
-				if (name.includes(".rec.tmp-") || name.includes(".rec.taking-")) {
+				// Reclaim crash-orphaned staging and lock files by age, never immediately
+				// (a concurrent take/set may still hold one between its rename and read).
+				if (
+					name.includes(".rec.tmp-") ||
+					name.includes(".rec.taking-") ||
+					name.endsWith(`.rec${RECLAIM_SUFFIX}`)
+				) {
 					try {
 						const info = await stat(path);
 						if (now - info.mtimeMs > this.#orphanGraceMs) await rm(path, { force: true });

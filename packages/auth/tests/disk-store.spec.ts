@@ -1,4 +1,4 @@
-import { readdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { readdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -65,6 +65,69 @@ describe("McpDiskOAuthStore", () => {
 		// The surviving value belongs to the single winner.
 		const stored = await store.get("contended");
 		expect(stored).toMatch(/^writer-\d+$/);
+	});
+
+	it("setIfAbsent yields a single winner when instances replace the same expired record", async () => {
+		// Separate instances share the directory but not the in-process key lock,
+		// which is how separate processes behave.
+		const instances = Array.from(
+			{ length: 8 },
+			() => new McpDiskOAuthStore({ directory: dir, now: () => clock }),
+		);
+		for (let round = 0; round < 25; round += 1) {
+			const key = `expired-${String(round)}`;
+			expect(await store.setIfAbsent(key, "stale", { ttlSeconds: 1 })).toBe(true);
+			clock += 2_000;
+			const results = await Promise.all(
+				instances.map(async (instance, index) =>
+					instance.setIfAbsent(key, `writer-${String(index)}`, { ttlSeconds: 60 }),
+				),
+			);
+			expect(results.filter((won) => won)).toHaveLength(1);
+			const winner = results.indexOf(true);
+			expect(await store.get(key)).toBe(`writer-${String(winner)}`);
+		}
+		expect((await readdir(dir)).filter((name) => !name.endsWith(".rec"))).toEqual([]);
+	});
+
+	it("does not remove a live replacement when an expired read races with it", async () => {
+		const other = new McpDiskOAuthStore({ directory: dir, now: () => clock });
+		for (let round = 0; round < 25; round += 1) {
+			const key = `raced-${String(round)}`;
+			await store.set(key, "stale", { ttlSeconds: 1 });
+			clock += 2_000;
+			const [, replaced] = await Promise.all([
+				store.get(key),
+				other.setIfAbsent(key, "fresh", { ttlSeconds: 60 }),
+			]);
+			// Whenever the writer reports success, its record must still be there.
+			if (replaced) expect(await store.get(key)).toBe("fresh");
+		}
+	});
+
+	it("sweeps a reclaim lock orphaned by a crashed holder only after the grace period", async () => {
+		const graced = new McpDiskOAuthStore({
+			directory: dir,
+			now: () => Date.now() + clock,
+			orphanGraceMs: 60_000,
+		});
+		await graced.set("locked", "stale", { ttlSeconds: 1 });
+		const record = (await readdir(dir)).find((name) => name.endsWith(".rec"));
+		expect(record).toBeDefined();
+		const lock = join(dir, `${String(record)}.reclaim`);
+		await writeFile(lock, "");
+		clock += 2_000;
+
+		// A held lock fails closed: the expired record is neither replaced nor removed.
+		expect(await graced.setIfAbsent("locked", "fresh", { ttlSeconds: 60 })).toBe(false);
+		await graced.sweep();
+		expect(await readdir(dir)).toContain(`${String(record)}.reclaim`);
+
+		clock += 61_000;
+		await graced.sweep();
+		expect(await readdir(dir)).not.toContain(`${String(record)}.reclaim`);
+		expect(await graced.setIfAbsent("locked", "fresh", { ttlSeconds: 60 })).toBe(true);
+		expect(await graced.get("locked")).toBe("fresh");
 	});
 
 	it("creates owner-only files and directory", async () => {
