@@ -22,13 +22,15 @@ const FIXED_GROUP = [
 	"@nest-mcp/nestjs",
 ];
 
+const NAMES_REGISTERED_BY_1X = ["@nest-mcp/client", "@nest-mcp/gateway", "@nest-mcp/server"];
+
 const packageManifestSchema = z.object({
 	name: z.string().min(1),
 	private: z.boolean().optional(),
 });
 const changesetConfigSchema = z.object({ fixed: z.array(z.array(z.string().min(1))) });
 const changesetPreStateSchema = z.object({
-	mode: z.literal("pre"),
+	mode: z.enum(["pre", "exit"]),
 	tag: z.string().min(1),
 });
 
@@ -133,15 +135,19 @@ describe("assertFixedGroup", () => {
 			JSON.parse(await readFile(new URL("../.changeset/config.json", import.meta.url), "utf8")),
 		);
 		expect(assertFixedGroup(publicNames, config.fixed)).toEqual(publicNames);
-		const preState = changesetPreStateSchema.parse(
-			JSON.parse(await readFile(new URL("../.changeset/pre.json", import.meta.url), "utf8")),
-		);
-		expect(preState).toEqual({ mode: "pre", tag: "alpha" });
+		// The line releases stable versions: Changesets pre mode must stay off. The
+		// file is absent once the version bump that leaves pre mode has run.
+		const preState = await readPreState();
+		expect(preState?.mode).not.toBe("pre");
 
 		const guide = await readFile(new URL("../CONTRIBUTING.md", import.meta.url), "utf8");
 		const publishPackages = readDocumentedLoop(guide, /for PKG in ([^;]+); do\n  \(cd/u);
 		const trustedPackages = readDocumentedLoop(guide, /for PKG in ([^;]+); do\n  npm trust/u);
-		expect(publishPackages.map((name) => `@nest-mcp/${name}`).toSorted()).toEqual(publicNames);
+		// The bootstrap publishes only the names the 1.x line never registered;
+		// every package still needs the trusted publisher.
+		expect(publishPackages.map((name) => `@nest-mcp/${name}`).toSorted()).toEqual(
+			publicNames.filter((name) => !NAMES_REGISTERED_BY_1X.includes(name)),
+		);
 		expect(trustedPackages.toSorted()).toEqual(publicNames);
 	});
 
@@ -166,6 +172,17 @@ describe("assertFixedGroup", () => {
 		expect(() => assertFixedGroup(FIXED_GROUP, undefined)).toThrow("exactly one `fixed` group");
 	});
 });
+
+async function readPreState(): Promise<z.infer<typeof changesetPreStateSchema> | undefined> {
+	let source: string;
+	try {
+		source = await readFile(new URL("../.changeset/pre.json", import.meta.url), "utf8");
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+		throw error;
+	}
+	return changesetPreStateSchema.parse(JSON.parse(source));
+}
 
 function readDocumentedLoop(source: string, pattern: RegExp): string[] {
 	const packages = pattern.exec(source)?.[1];

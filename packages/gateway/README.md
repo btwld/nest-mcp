@@ -2,8 +2,6 @@
 
 Policy-enforced MCP v2 gateway composition for exposing tools, prompts, concrete resources, resource templates, and completion from multiple upstream MCP clients through an `@nest-mcp/server` feature.
 
-> This package is alpha. Public APIs may change before the first stable release.
-
 ## Design guarantees
 
 - Collision-free, reversible aggregate tool and prompt names. Components are independently UTF-8/base64url encoded; names are never parsed with an ambiguous separator split and are bounded to 128 characters.
@@ -19,7 +17,7 @@ Policy-enforced MCP v2 gateway composition for exposing tools, prompts, concrete
 ## Installation
 
 ```sh
-pnpm add @nest-mcp/gateway@alpha @nest-mcp/client@alpha @nest-mcp/server@alpha @modelcontextprotocol/node@2 @modelcontextprotocol/server@2
+pnpm add @nest-mcp/gateway @nest-mcp/client @nest-mcp/server @modelcontextprotocol/node@2 @modelcontextprotocol/server@2
 ```
 
 ## Create an aggregate gateway
@@ -252,7 +250,7 @@ MCP recommends tool names remain within 128 characters. Because a stateless reve
 
 ## Current capability boundary
 
-This alpha projects tools, prompts, concrete resources, resource templates returned by `resources/templates/list`, and completion for projected prompt/template references. It does not synthesize a template `list` callback: concrete instances remain sourced independently from `resources/list`. Completion results are validated against the protocol's 100-value bound.
+The gateway projects tools, prompts, concrete resources, resource templates returned by `resources/templates/list`, and completion for projected prompt/template references. It does not synthesize a template `list` callback: concrete instances remain sourced independently from `resources/list`. Completion results are validated against the protocol's 100-value bound.
 
 The gateway installs one low-level `completion/complete` handler. It preserves the upstream `values`, `total`, and `hasMore` fields and forwards the downstream request's cancellation signal.
 
@@ -263,7 +261,7 @@ Transport/client response-body limits remain mandatory for production. Gateway d
 The gateway does not bridge upstream subscription streams or resource subscriptions. Static mode
 advertises `listChanged: false`; dynamic mode advertises `listChanged: true` and requires its host
 to publish invalidations after committed topology changes as described above. Both modes advertise
-`subscribe: false` for resources. `asServerFeature()` remains dedicated-server-only in this alpha:
+`subscribe: false` for resources. `asServerFeature()` is dedicated-server-only:
 pre-existing tool, prompt, resource, completion handlers or notification capability ownership
 produce `CAPABILITY_CONFLICT`. Run local decorated capabilities on a separate MCP server. Call
 `invalidateDiscovery()` for one upstream/authorization partition or `invalidateAllDiscovery()` for

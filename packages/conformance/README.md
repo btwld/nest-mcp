@@ -54,7 +54,7 @@ const report = await runMcpConformancePlan(plan, {
 	runId: crypto.randomUUID(),
 	descriptor: {
 		target: { kind: "connection", id: "fixture-a", revision: 3, generation: 2 },
-		subject: { name: "@nest-mcp/nestjs", version: "2.0.0-alpha.0" },
+		subject: { name: "@nest-mcp/nestjs", version: "2.0.0" },
 	},
 });
 ```

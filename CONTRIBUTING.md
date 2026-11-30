@@ -80,7 +80,7 @@ Add a Changeset for every publishable change:
 pnpm changeset
 ```
 
-The packages currently release as a fixed alpha group. Choose the smallest semver impact that accurately describes the public change and explain migration requirements in the summary.
+The ten packages release as one fixed group: every release publishes all of them at the same version. Choose the smallest semver impact that accurately describes the public change and explain migration requirements in the summary.
 
 ## Releasing
 
@@ -97,22 +97,28 @@ version set outside the Changesets fixed group, or with a prerelease identifier 
 
 npm only lets maintainers configure a trusted publisher after a package exists. `@nest-mcp/client`,
 `@nest-mcp/server`, and `@nest-mcp/gateway` already exist from the 1.x line and keep their
-publishers; the other seven names are new. Bootstrap the first prerelease interactively from a
-clean, fully verified checkout so all ten packages appear at the same version. Publish in
-dependency order and always use the alpha dist-tag, which leaves `latest` on 1.x:
+publishers; the other seven names are new and need one manual publish before the first 2.x release
+pull request is merged. Until then the release workflow stops at the first new name and publishes
+nothing.
+
+Publish the seven names once, interactively, from a clean checkout of `main` taken before that
+release pull request is merged. The manifests there still carry the placeholder version
+`2.0.0-alpha.0`, so the real `2.0.0` stays free for the workflow to publish with provenance:
 
 ```sh
 pnpm run verify
-for PKG in core client manager conformance server apps observability auth gateway nestjs; do
-  (cd "packages/$PKG" && pnpm publish --access public --tag alpha --provenance=false)
+for PKG in core manager conformance apps observability auth nestjs; do
+  (cd "packages/$PKG" && pnpm publish --access public --tag bootstrap --provenance=false)
 done
 ```
 
 Use pnpm here because it rewrites internal `workspace:^` ranges in the published manifests. Complete
-npm's browser or two-factor flow locally; never add an npm token to this repository. Then bind each
-package to the routine release workflow. A package that already has this publisher reports it and
-is left as it is. Do not pass an environment: the workflow job declares none, and the 1.x release
-workflow on `v1` shares the same publishers:
+npm's browser or two-factor flow locally; never add an npm token to this repository. The placeholder
+is not meant to be installed: it exists only so the names exist.
+
+Then bind each package to the routine release workflow. A package that already has this publisher
+reports it and is left as it is. Do not pass an environment: the workflow job declares none, and the
+1.x release workflow on `v1` shares the same publishers:
 
 ```sh
 for PKG in @nest-mcp/core @nest-mcp/client @nest-mcp/manager @nest-mcp/conformance @nest-mcp/server @nest-mcp/apps @nest-mcp/auth @nest-mcp/observability @nest-mcp/gateway @nest-mcp/nestjs; do
@@ -124,8 +130,15 @@ for PKG in @nest-mcp/core @nest-mcp/client @nest-mcp/manager @nest-mcp/conforman
 done
 ```
 
-After this bootstrap, all publication must use the GitHub release workflow. Once prerelease mode is
-exited, publishing falls back to Changesets' stable-release behavior automatically.
+After this bootstrap, all publication must use the GitHub release workflow. Once `2.0.0` is on npm,
+retire the placeholder so it cannot be mistaken for a release:
+
+```sh
+for PKG in core manager conformance apps observability auth nestjs; do
+  npm deprecate "@nest-mcp/$PKG@2.0.0-alpha.0" "Placeholder used to register the package name. Install 2.0.0 or later."
+  npm dist-tag rm "@nest-mcp/$PKG" bootstrap
+done
+```
 
 ## Pull requests
 

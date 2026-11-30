@@ -4,15 +4,15 @@ Framework-neutral OAuth toolkit for [Model Context Protocol](https://modelcontex
 servers. It targets the stateless 2026-07-28 revision and builds on
 `@modelcontextprotocol/{client,core,server}` v2 as peer dependencies.
 
-> Alpha. Ships both the resource-server building blocks (Client ID Metadata Document resolution,
-> token storage, JWT issuing/verification) and the OAuth 2.1 authorization-server proxy
-> (`McpOAuthProxy`: authorize/consent/callback/token with two-tier PKCE, refresh rotation, and
-> upstream token swap), durable/encrypted stores, and RFC 8693 token exchange.
+It ships both the resource-server building blocks (Client ID Metadata Document resolution, token
+storage, JWT issuing/verification) and the OAuth 2.1 authorization-server proxy (`McpOAuthProxy`:
+authorize/consent/callback/token with two-tier PKCE, refresh rotation, and upstream token swap),
+durable/encrypted stores, and RFC 8693 token exchange.
 
 ## Install
 
 ```sh
-pnpm add @nest-mcp/auth@alpha @modelcontextprotocol/client@2 @modelcontextprotocol/core@2 @modelcontextprotocol/server@2
+pnpm add @nest-mcp/auth @modelcontextprotocol/client@2 @modelcontextprotocol/core@2 @modelcontextprotocol/server@2
 # jose is an optional peer, needed only for createJwksTokenVerifier
 pnpm add jose
 ```

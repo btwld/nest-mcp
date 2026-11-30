@@ -4,12 +4,12 @@ Nest MCP sits between agents and executable capabilities. Treat its configuratio
 
 ## Supported versions
 
-| Line | Branch | Security fixes                      |
-| ---- | ------ | ----------------------------------- |
-| 1.x  | `v1`   | Latest 1.x release                  |
-| 2.x  | `main` | Latest `2.0.0-alpha.*` release only |
+| Line | Branch | Security fixes     |
+| ---- | ------ | ------------------ |
+| 1.x  | `v1`   | Latest 1.x release |
+| 2.x  | `main` | Latest 2.x release |
 
-Older alpha builds and source snapshots are unsupported. The 2.x row will be revised before a stable 2.0 release.
+Earlier releases of either line, prereleases, and source snapshots are unsupported.
 
 ## Report a vulnerability
 

@@ -7,7 +7,7 @@ below.
 ## Install
 
 ```sh
-pnpm add @nest-mcp/server@alpha @modelcontextprotocol/node@2 @modelcontextprotocol/server@2 zod@^4.4.3
+pnpm add @nest-mcp/server @modelcontextprotocol/node@2 @modelcontextprotocol/server@2 zod@^4.4.3
 ```
 
 ```ts

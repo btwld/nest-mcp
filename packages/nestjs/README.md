@@ -10,7 +10,7 @@ below.
 ## Install
 
 ```sh
-pnpm add @nest-mcp/nestjs@alpha @modelcontextprotocol/client@2 @modelcontextprotocol/core@2 @modelcontextprotocol/node@2 @modelcontextprotocol/server@2 @nestjs/common@12 @nestjs/core@12 reflect-metadata rxjs zod@^4.4.3
+pnpm add @nest-mcp/nestjs @modelcontextprotocol/client@2 @modelcontextprotocol/core@2 @modelcontextprotocol/node@2 @modelcontextprotocol/server@2 @nestjs/common@12 @nestjs/core@12 reflect-metadata rxjs zod@^4.4.3
 ```
 
 ```ts
@@ -716,7 +716,7 @@ tokens, while `collaborators.providers` owns their singleton implementations. Nu
 other passive gateway data stay inline. Raw implementations remain valid when constructing
 `McpGateway` directly from `@nest-mcp/gateway`.
 
-Gateway servers are dedicated in this alpha. Do not target the same server with `@Tool`, `@Prompt`,
+Gateway servers are dedicated. Do not target the same server with `@Tool`, `@Prompt`,
 or `@Resource`, or configure a `contributor` that owns projected capability handlers/list-change
 semantics. Nest rejects decorated or contributed handler mixing during bootstrap; the
 framework-neutral gateway rejects other handler ownership with `CAPABILITY_CONFLICT` when the
