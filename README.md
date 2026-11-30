@@ -10,7 +10,7 @@ The primary use case is an artifact or agent runtime that needs to expose truste
 > `latest` dist-tag on npm resolves to. The 2.x packages described here publish under `alpha`.
 
 > [!WARNING]
-> This repository currently targets stable NestJS `12.0.1`, TypeScript `7.0.2`, MCP SDK `2.4.0`, and Node.js `>=22.13.0`. Every 2.x package is still an alpha prerelease, so expect breaking changes while these packages evolve.
+> This repository currently targets stable NestJS `12.6.3`, TypeScript `7.0.2`, MCP SDK `2.4.0`, and Node.js `>=22.13.0`. Every 2.x package is still an alpha prerelease, so expect breaking changes while these packages evolve.
 
 ## Packages
 

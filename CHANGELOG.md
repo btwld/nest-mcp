@@ -29,7 +29,7 @@ All notable changes to this project will be documented in this file. The format 
 
 - The 2.x line is developed on `main`; the 1.x line moves to the `v1` branch. npm `latest` stays
   on 1.x while 2.x publishes under `alpha`.
-- Validated against MCP TypeScript SDK `2.4.0` (`@modelcontextprotocol/node` `2.1.2`).
+- Validated against MCP TypeScript SDK `2.4.0` (`@modelcontextprotocol/node` `2.1.2`) and NestJS `12.6.3`.
 
 - Renamed Nest capability decorators to `Tool`, `Prompt`, `Resource`, and `Targets`, with matching unprefixed option and decorator types. Module and runtime names remain MCP-qualified.
 
