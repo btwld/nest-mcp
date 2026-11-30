@@ -1,5 +1,14 @@
 # @nest-mcp/client
 
+## 1.0.2
+
+### Patch Changes
+
+- 12c9b78: Point the README documentation and license links at the `v1` branch, where the 1.x line is now
+  maintained.
+- Updated dependencies [12c9b78]
+  - @nest-mcp/common@1.1.1
+
 ## 1.0.1
 
 ### Patch Changes

@@ -15,6 +15,7 @@ import {
   McpModule,
   McpPromptBuilder,
   McpRegistryService,
+  McpRequestContextService,
   McpResourceBuilder,
   McpToolBuilder,
 } from '@nest-mcp/server';
@@ -26,12 +27,14 @@ import {
   Module,
   type OnApplicationBootstrap,
   type OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 
 import { HealthCheckerService } from './upstream/health-checker.service';
 // Upstream
 import { UpstreamManagerService } from './upstream/upstream-manager.service';
 import type {
+  UpstreamCaller,
   UpstreamChangeEvent,
   UpstreamConfig,
   UpstreamListKind,
@@ -66,7 +69,7 @@ import { ResponseTransformService } from './transform/response-transform.service
 
 // Gateway
 import { GatewayService } from './gateway.service';
-import type { GatewayCompleteContext } from './gateway.service';
+import type { GatewayCompleteContext, GatewayUpstreamCallOptions } from './gateway.service';
 import { extractErrorMessage } from './utils/error-utils';
 
 export interface McpGatewayOptions {
@@ -114,6 +117,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
     private readonly registry: McpRegistryService,
     private readonly taskAggregator: TaskAggregatorService,
     private readonly toolAggregator: ToolAggregatorService,
+    @Optional() private readonly requestContext?: McpRequestContextService,
   ) {}
 
   static forRoot(options: McpGatewayOptions): DynamicModule {
@@ -296,6 +300,8 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
       ...(tool.execution ? { execution: tool.execution } : {}),
       ...(tool._meta ? { _meta: tool._meta } : {}),
       handler: async (args: Record<string, unknown>, ctx: McpExecutionContext) => {
+        const caller = this.callerOf(tool.upstreamName, ctx);
+        const progressOptions = ctx.reportProgress ? { onProgress: ctx.reportProgress } : undefined;
         const result = await this.gatewayService.callTool(
           tool.name,
           args,
@@ -303,7 +309,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
           ctx.signal,
           ctx.createMessage,
           ctx.elicit,
-          ctx.reportProgress ? { onProgress: ctx.reportProgress } : undefined,
+          caller ? { ...progressOptions, caller } : progressOptions,
         );
         return {
           content: result.content as ToolContent[],
@@ -335,7 +341,11 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
       ...(resource.icons ? { icons: resource.icons } : {}),
       ...(resource._meta ? { _meta: resource._meta } : {}),
       handler: async (_uri: URL, ctx: McpExecutionContext) => {
-        const result = await this.gatewayService.readResource(resource.uri, ctx.signal);
+        const result = await this.gatewayService.readResource(
+          resource.uri,
+          ctx.signal,
+          ...this.callerOptions(resource.upstreamName, ctx),
+        );
         return { contents: result.contents } as {
           contents: Array<{ uri: string; mimeType?: string; text?: string; blob?: string }>;
         };
@@ -365,7 +375,12 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
             .filter(([, value]) => value !== undefined && value !== null)
             .map(([key, value]) => [key, typeof value === 'string' ? value : String(value)]),
         );
-        const result = await this.gatewayService.getPrompt(prompt.name, stringArgs, ctx.signal);
+        const result = await this.gatewayService.getPrompt(
+          prompt.name,
+          stringArgs,
+          ctx.signal,
+          ...this.callerOptions(prompt.upstreamName, ctx),
+        );
         return result as {
           description?: string;
           messages: Array<{
@@ -395,6 +410,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
             ? uri.href
             : expandUriTemplate(template.uriTemplate, params),
           ctx.signal,
+          ...this.callerOptions(template.upstreamName, ctx),
         ),
     };
 
@@ -435,6 +451,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
           { type: 'ref/prompt', name: prompt.name },
           { name: argName, value: argValue },
           context,
+          ...this.callerOptions(prompt.upstreamName, this.requestContext?.getContext()),
         ),
     };
 
@@ -453,6 +470,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
           { type: 'ref/resource', uri: template.uriTemplate },
           { name: argName, value: argValue },
           context,
+          ...this.callerOptions(template.upstreamName, this.requestContext?.getContext()),
         ),
     };
 
@@ -462,6 +480,35 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
       methodName: 'complete',
       instance: handlerObj,
     });
+  }
+
+  /**
+   * The downstream caller of a proxied call, for upstreams that resolve
+   * per-caller credentials. `undefined` for every other upstream, so their
+   * calls are made exactly as they are without the feature.
+   */
+  private callerOf(
+    upstreamName: string,
+    ctx: McpExecutionContext | undefined,
+  ): UpstreamCaller | undefined {
+    if (this.upstreamManager.getConfig(upstreamName)?.callerCredentials === undefined) {
+      return undefined;
+    }
+    return {
+      user: ctx?.user,
+      authInfo: ctx?.authInfo,
+      sessionId: ctx?.sessionId,
+      request: ctx?.request,
+    };
+  }
+
+  /** {@link callerOf} as the optional trailing argument of a gateway service call. */
+  private callerOptions(
+    upstreamName: string,
+    ctx: McpExecutionContext | undefined,
+  ): [] | [GatewayUpstreamCallOptions] {
+    const caller = this.callerOf(upstreamName, ctx);
+    return caller ? [{ caller }] : [];
   }
 
   // ---- Upstream list synchronisation ----

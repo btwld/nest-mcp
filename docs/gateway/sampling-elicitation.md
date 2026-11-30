@@ -41,6 +41,12 @@ callTool() ends
 
 Deactivation happens in a `finally` block, so forwarders are always cleaned up even if the tool call fails.
 
+### Per-caller connections
+
+When the upstream resolves [per-caller credentials](./upstreams.md#per-caller-credentials), the tool call runs on the caller's own connection and the forwarders are bound to that connection instead of the upstream name (`UpstreamManagerService.bindCallerForwarders`). A sampling or elicitation request that arrives on one caller's connection is only ever forwarded to that caller.
+
+A principal has one pooled connection per upstream, shared by all of that principal's downstream sessions. If the same principal runs several tool calls on it at once and the upstream sends a sampling or elicitation request, the gateway forwards it through the most recently started of those calls, because the protocol does not say which call the request belongs to.
+
 ## Client capabilities
 
 When the gateway connects to an upstream, it advertises both `sampling` and `elicitation` capabilities:
