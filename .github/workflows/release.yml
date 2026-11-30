@@ -47,6 +47,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Create Release PR or Publish
+        id: changesets
         uses: changesets/action@v1
         with:
           publish: pnpm release
@@ -59,3 +60,36 @@ jobs:
           # OIDC identity (`id-token: write`) against the trusted publisher
           # configured for each package, and attaches provenance.
           NPM_CONFIG_PROVENANCE: true
+
+      # GitHub Actions may not open pull requests in this repository, so when
+      # there are changesets the step above pushes the release branch and then
+      # fails. Turn that failure into an instruction with a link.
+      - name: Point to the release pull request to open
+        if: failure() && steps.changesets.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_BRANCH: changeset-release/main
+        run: |
+          git fetch --quiet origin "$RELEASE_BRANCH" || exit 0
+          ahead="$(git rev-list --count "$GITHUB_SHA..FETCH_HEAD")"
+          behind="$(git rev-list --count "FETCH_HEAD..$GITHUB_SHA")"
+          # Only a branch cut from this very commit means the version bump ran
+          # here; anything else is a different failure and is left as it is.
+          if [ "$ahead" -eq 0 ] || [ "$behind" -ne 0 ]; then
+            exit 0
+          fi
+          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$RELEASE_BRANCH" --state open --json number --jq 'length' 2>/dev/null || echo 0)"
+          if [ "$open" != "0" ]; then
+            exit 0
+          fi
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$GITHUB_REF_NAME...$RELEASE_BRANCH?quick_pull=1"
+          echo "::error title=Open the release pull request by hand::The version bump was pushed to $RELEASE_BRANCH, but GitHub Actions may not open pull requests here. Open it at $compare"
+          {
+            echo "### Release pull request needs to be opened by hand"
+            echo
+            echo "The version bump was pushed to \`$RELEASE_BRANCH\`, but GitHub Actions is not allowed to open pull requests in this repository."
+            echo
+            echo "[Open the release pull request]($compare&title=chore%3A%20release%20packages)"
+            echo
+            echo "Its checks run once it is open; merging it publishes the packages."
+          } >> "$GITHUB_STEP_SUMMARY"
