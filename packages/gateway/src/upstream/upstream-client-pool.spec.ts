@@ -36,7 +36,7 @@ describe('UpstreamClientPool', () => {
   const closedIds = () => close.mock.calls.map(([client]) => asFake(client).id);
   /** Let the pool's pending promise callbacks run. */
   const flush = async () => {
-    for (let i = 0; i < 5; i++) await Promise.resolve();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
   };
 
   beforeEach(() => {
@@ -315,6 +315,102 @@ describe('UpstreamClientPool', () => {
 
       expect(leases).toHaveLength(3);
       expect(connect).toHaveBeenCalledTimes(3);
+    });
+
+    describe('while connections are closing', () => {
+      /** Clients that were connected and whose close has not finished yet. */
+      let existing: Set<number>;
+      let mostExisting: number;
+
+      beforeEach(() => {
+        existing = new Set();
+        mostExisting = 0;
+        limits.crm = { maxSize: 1, idleTimeoutMs: 1000 };
+        connect.mockImplementation(async (resolved: ResolvedUpstreamCaller) => {
+          const id = ++nextId;
+          existing.add(id);
+          mostExisting = Math.max(mostExisting, existing.size);
+          return { id, caller: resolved };
+        });
+        // Ending the upstream session takes a while.
+        close.mockImplementation(
+          (client: Client) =>
+            new Promise<void>((resolve) => {
+              setTimeout(() => {
+                existing.delete(asFake(client).id);
+                resolve();
+              }, 50);
+            }),
+        );
+      });
+
+      it('keeps counting a connection until it has finished closing', async () => {
+        for (let index = 0; index < 10; index++) {
+          const acquiring = pool.acquire(caller('alice', `token-${index}`));
+          await vi.advanceTimersByTimeAsync(50);
+          (await acquiring).release();
+        }
+
+        expect(connect).toHaveBeenCalledTimes(10);
+        expect(mostExisting).toBe(1);
+      });
+
+      it('makes a new caller wait for the evicted connection to be gone', async () => {
+        (await pool.acquire(caller('alice'))).release();
+
+        let acquired = false;
+        const acquiring = pool.acquire(caller('bob')).then((lease) => {
+          acquired = true;
+          return lease;
+        });
+        await vi.advanceTimersByTimeAsync(49);
+        expect(acquired).toBe(false);
+        expect(connect).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(asFake((await acquiring).client).caller.principal).toBe('bob');
+        expect(mostExisting).toBe(1);
+      });
+
+      it('closes only as many idle connections as there are waiting callers', async () => {
+        limits.crm = { maxSize: 3, idleTimeoutMs: 1000 };
+        for (const principal of ['alice', 'bob', 'carol']) {
+          (await pool.acquire(caller(principal))).release();
+        }
+
+        const acquiring = Promise.all([pool.acquire(caller('dave')), pool.acquire(caller('erin'))]);
+        await vi.advanceTimersByTimeAsync(100);
+        await acquiring;
+
+        expect(close).toHaveBeenCalledTimes(2);
+        expect(mostExisting).toBe(3);
+        // Carol, the most recently used, kept her connection.
+        const again = await pool.acquire(caller('carol'));
+        expect(asFake(again.client).id).toBe(3);
+      });
+
+      it('serves a pooled caller without waiting', async () => {
+        const lease = await pool.acquire(caller('alice'));
+        lease.release();
+
+        const again = await pool.acquire(caller('alice'));
+
+        expect(again.client).toBe(lease.client);
+        expect(close).not.toHaveBeenCalled();
+      });
+
+      it('refuses a waiting caller when the pool shuts down', async () => {
+        (await pool.acquire(caller('alice'))).release();
+        const failure = pool.acquire(caller('bob')).catch((error: unknown) => error);
+
+        const closing = pool.closeAll();
+        await vi.advanceTimersByTimeAsync(50);
+        await closing;
+
+        expect(await failure).toEqual(new Error('The connection pool of upstream "crm" is closed'));
+        expect(connect).toHaveBeenCalledTimes(1);
+        expect(existing.size).toBe(0);
+      });
     });
 
     it('counts each upstream on its own', async () => {

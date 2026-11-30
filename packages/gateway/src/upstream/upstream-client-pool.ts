@@ -48,34 +48,36 @@ interface PoolEntry {
  * to one principal with one set of credentials on one upstream, and is only
  * ever handed to calls that resolve to exactly those. It is closed after
  * `idleTimeoutMs` without calls, and evicted (least recently used first) when
- * the upstream already has `maxSize` connections open.
+ * the upstream already has `maxSize` connections. A connection counts towards
+ * `maxSize` from the moment it starts opening until it has finished closing.
  */
 export class UpstreamClientPool {
   /** upstream name -> caller key -> reusable connection, least recently used first. */
   private readonly reusable = new Map<string, Map<string, PoolEntry>>();
   /**
    * upstream name -> every connection that is open or being opened, including
-   * those that are no longer handed out but still finish a call. This is what
-   * `maxSize` bounds.
+   * those that are no longer handed out but still finish a call.
    */
   private readonly open = new Map<string, Set<PoolEntry>>();
-  private readonly pendingCloses = new Set<Promise<void>>();
+  /**
+   * upstream name -> connections that are being closed, each as the promise
+   * that settles when it is gone. Ending the upstream session can take a
+   * moment, and the connection exists until then.
+   */
+  private readonly closing = new Map<string, Set<Promise<void>>>();
   private closed = false;
 
   constructor(private readonly host: UpstreamClientPoolHost) {}
 
   /**
    * Check out the caller's connection, opening it first when the pool has
-   * none for this principal and these credentials. Rejects when the
-   * connection cannot be opened or when the upstream already has `maxSize`
-   * connections and every one of them is in use.
+   * none for this principal and these credentials. When the upstream already
+   * has `maxSize` connections, an idle one is closed first and the call waits
+   * until it is gone. Rejects when the connection cannot be opened or when
+   * every one of the `maxSize` connections is in use.
    */
   async acquire(caller: ResolvedUpstreamCaller): Promise<UpstreamClientLease> {
-    if (this.closed) {
-      throw new Error(`The connection pool of upstream "${caller.upstreamName}" is closed`);
-    }
-
-    const entry = this.checkOut(caller);
+    const entry = await this.checkOut(caller);
     let client: Client;
     try {
       client = await entry.ready;
@@ -100,9 +102,14 @@ export class UpstreamClientPool {
     };
   }
 
-  /** Number of per-caller connections currently open to an upstream. */
+  /** Number of per-caller connections open to an upstream and not being closed. */
   size(upstreamName: string): number {
     return this.open.get(upstreamName)?.size ?? 0;
+  }
+
+  /** Connections that count towards `maxSize`: the open ones and those still closing. */
+  private occupied(upstreamName: string): number {
+    return this.size(upstreamName) + (this.closing.get(upstreamName)?.size ?? 0);
   }
 
   /**
@@ -130,28 +137,64 @@ export class UpstreamClientPool {
     await this.settle();
   }
 
-  private checkOut(caller: ResolvedUpstreamCaller): PoolEntry {
+  private async checkOut(caller: ResolvedUpstreamCaller): Promise<PoolEntry> {
     const { upstreamName } = caller;
     const key = callerKey(caller);
-    let pool = this.reusable.get(upstreamName);
-    if (!pool) {
-      pool = new Map();
-      this.reusable.set(upstreamName, pool);
-    }
 
-    let entry = pool.get(key);
-    if (entry) {
-      pool.delete(key);
-    } else {
-      this.makeRoom(upstreamName, pool);
-      entry = this.openEntry(caller, key);
-    }
-    // (Re-)insert last: the map's order is the least-recently-used order.
-    pool.set(key, entry);
+    for (;;) {
+      if (this.closed) {
+        throw new Error(`The connection pool of upstream "${upstreamName}" is closed`);
+      }
 
-    entry.leases++;
-    this.clearIdleTimer(entry);
-    return entry;
+      let pool = this.reusable.get(upstreamName);
+      if (!pool) {
+        pool = new Map();
+        this.reusable.set(upstreamName, pool);
+      }
+
+      let entry = pool.get(key);
+      if (entry) {
+        pool.delete(key);
+      } else if (this.occupied(upstreamName) < this.host.limits(upstreamName).maxSize) {
+        entry = this.openEntry(caller, key);
+      }
+
+      if (entry) {
+        // (Re-)insert last: the map's order is the least-recently-used order.
+        pool.set(key, entry);
+        entry.leases++;
+        this.clearIdleTimer(entry);
+        return entry;
+      }
+
+      // The upstream is at its limit. Wait for a connection to finish
+      // closing, then look again: the state may have changed meanwhile.
+      await this.waitForRoom(upstreamName, pool);
+    }
+  }
+
+  /**
+   * Resolve once a connection of the upstream has finished closing. When none
+   * is closing, the least recently used idle connection is closed for that.
+   * Throws when there is nothing to close: every connection is in use.
+   */
+  private waitForRoom(upstreamName: string, pool: Map<string, PoolEntry>): Promise<void> {
+    if (!this.closing.get(upstreamName)?.size) {
+      let idle: PoolEntry | undefined;
+      for (const candidate of pool.values()) {
+        if (candidate.leases > 0) continue;
+        idle = candidate;
+        break;
+      }
+      if (!idle) {
+        const { maxSize } = this.host.limits(upstreamName);
+        throw new Error(
+          `All ${maxSize} per-caller connections to upstream "${upstreamName}" are in use; raise "callerPool.maxSize" or retry later`,
+        );
+      }
+      this.retire(idle);
+    }
+    return Promise.race(this.closing.get(upstreamName) ?? []);
   }
 
   private checkIn(entry: PoolEntry, discard: boolean): void {
@@ -193,29 +236,6 @@ export class UpstreamClientPool {
     return entry;
   }
 
-  /**
-   * Make sure the upstream has fewer than `maxSize` open connections by
-   * closing its least recently used idle ones.
-   */
-  private makeRoom(upstreamName: string, pool: Map<string, PoolEntry>): void {
-    const { maxSize } = this.host.limits(upstreamName);
-
-    while (this.size(upstreamName) >= maxSize) {
-      let idle: PoolEntry | undefined;
-      for (const candidate of pool.values()) {
-        if (candidate.leases > 0) continue;
-        idle = candidate;
-        break;
-      }
-      if (!idle) {
-        throw new Error(
-          `All ${maxSize} per-caller connections to upstream "${upstreamName}" are in use; raise "callerPool.maxSize" or retry later`,
-        );
-      }
-      this.retire(idle);
-    }
-  }
-
   /** Stop handing a connection out; it closes once no call is using it. */
   private retire(entry: PoolEntry): void {
     if (entry.retired) return;
@@ -231,8 +251,14 @@ export class UpstreamClientPool {
   private close(entry: PoolEntry): void {
     if (entry.closing) return;
     entry.closing = true;
-    this.open.get(entry.caller.upstreamName)?.delete(entry);
+    const { upstreamName } = entry.caller;
+    this.open.get(upstreamName)?.delete(entry);
 
+    let closing = this.closing.get(upstreamName);
+    if (!closing) {
+      closing = new Set();
+      this.closing.set(upstreamName, closing);
+    }
     const closed: Promise<void> = entry.ready
       .then(
         (client) => this.host.close(client),
@@ -240,9 +266,9 @@ export class UpstreamClientPool {
       )
       .catch(() => undefined)
       .finally(() => {
-        this.pendingCloses.delete(closed);
+        closing.delete(closed);
       });
-    this.pendingCloses.add(closed);
+    closing.add(closed);
   }
 
   private armIdleTimer(entry: PoolEntry): void {
@@ -268,6 +294,6 @@ export class UpstreamClientPool {
   }
 
   private async settle(): Promise<void> {
-    await Promise.all([...this.pendingCloses]);
+    await Promise.all([...this.closing.values()].flatMap((closing) => [...closing]));
   }
 }

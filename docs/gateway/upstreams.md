@@ -201,7 +201,7 @@ The credentials of an MCP connection are fixed when it is opened, so the gateway
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `maxSize` | `number` | `100` | Maximum number of per-caller connections open to this upstream at any time. At the limit, the least recently used connection with no call in flight is closed to make room. If every connection has a call in flight, the new caller's call is refused with an error that names the limit. |
+| `maxSize` | `number` | `100` | Maximum number of per-caller connections open to this upstream at any time. At the limit, the least recently used connection with no call in flight is closed to make room, and the new caller's call waits until that connection is gone: a connection counts towards the limit until it has finished closing. If every connection has a call in flight, the new caller's call is refused with an error that names the limit. |
 | `idleTimeoutMs` | `number` | `300000` | Time a connection may stay unused before it is closed. `0` closes a connection as soon as its last call finishes. `Number.POSITIVE_INFINITY` keeps idle connections until `maxSize` evicts them. |
 
 The limits are per upstream. Each pooled connection is one MCP session on the upstream, so size `maxSize` for the number of callers you expect to be active within `idleTimeoutMs`. `UpstreamManagerService.getCallerConnectionCount(name)` reports the number currently open.

@@ -66,8 +66,9 @@ export type UpstreamCallerCredentialsResolver = (
 export interface UpstreamCallerPoolOptions {
   /**
    * Maximum number of per-caller connections open to this upstream (default
-   * 100). At the limit the least recently used idle connection is closed to
-   * make room; when every connection is in use the call is refused.
+   * 100), counting the ones that are still closing. At the limit the least
+   * recently used idle connection is closed and the call waits until it is
+   * gone; when every connection is in use the call is refused.
    */
   maxSize?: number;
   /**
