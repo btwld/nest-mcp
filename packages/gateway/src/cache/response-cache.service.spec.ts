@@ -74,6 +74,96 @@ describe('ResponseCacheService', () => {
 
       expect(key1).not.toBe(key2);
     });
+
+    it('should keep the documented format for flat arguments', () => {
+      expect(service.buildKey('weather_forecast', { days: '3', city: 'London' })).toBe(
+        'weather_forecast:{"city":"London","days":"3"}',
+      );
+      expect(service.buildKey('tool', {})).toBe('tool:{}');
+    });
+
+    it('should produce different keys for different nested values', () => {
+      const key1 = service.buildKey('tool', { filter: { owner: 'a' } });
+      const key2 = service.buildKey('tool', { filter: { owner: 'b' } });
+
+      expect(key1).not.toBe(key2);
+      expect(key1).toBe('tool:{"filter":{"owner":"a"}}');
+    });
+
+    it('should cover properties at every depth', () => {
+      const args = (limit: number) => ({ query: { page: { limit, cursor: null } } });
+
+      expect(service.buildKey('tool', args(10))).toBe(
+        'tool:{"query":{"page":{"cursor":null,"limit":10}}}',
+      );
+      expect(service.buildKey('tool', args(10))).not.toBe(service.buildKey('tool', args(20)));
+    });
+
+    it('should not depend on property order at any depth', () => {
+      const key1 = service.buildKey('tool', {
+        b: { d: [{ y: 1, x: 2 }], c: { f: true, e: null } },
+        a: 1,
+      });
+      const key2 = service.buildKey('tool', {
+        a: 1,
+        b: { c: { e: null, f: true }, d: [{ x: 2, y: 1 }] },
+      });
+
+      expect(key1).toBe(key2);
+      expect(key1).toBe('tool:{"a":1,"b":{"c":{"e":null,"f":true},"d":[{"x":2,"y":1}]}}');
+    });
+
+    it('should produce different keys for objects in arrays that differ', () => {
+      const key1 = service.buildKey('tool', { items: [{ id: 1 }, { id: 2 }] });
+      const key2 = service.buildKey('tool', { items: [{ id: 1 }, { id: 3 }] });
+
+      expect(key1).not.toBe(key2);
+      expect(key1).toBe('tool:{"items":[{"id":1},{"id":2}]}');
+    });
+
+    it('should keep the order of array elements', () => {
+      const key1 = service.buildKey('tool', { ids: [1, 2, 3], matrix: [[1], [2]] });
+      const key2 = service.buildKey('tool', { ids: [3, 2, 1], matrix: [[2], [1]] });
+
+      expect(key1).not.toBe(key2);
+      expect(key1).toBe('tool:{"ids":[1,2,3],"matrix":[[1],[2]]}');
+    });
+
+    it('should tell apart a nested property from a top-level one of the same name', () => {
+      const key1 = service.buildKey('tool', { owner: 'a', filter: {} });
+      const key2 = service.buildKey('tool', { filter: { owner: 'a' } });
+
+      expect(key1).not.toBe(key2);
+    });
+
+    it('should cover a property named __proto__', () => {
+      const parse = (json: string) => JSON.parse(json) as Record<string, unknown>;
+      const key1 = service.buildKey('tool', parse('{"a":{"__proto__":{"x":1}}}'));
+      const key2 = service.buildKey('tool', parse('{"a":{"__proto__":{"x":2}}}'));
+
+      expect(key1).not.toBe(key2);
+      expect(key1).toBe('tool:{"a":{"__proto__":{"x":1}}}');
+    });
+
+    it('should serialize values the way JSON does', () => {
+      const key = service.buildKey('tool', {
+        when: new Date('2026-01-02T03:04:05.000Z'),
+        skipped: undefined,
+      });
+
+      expect(key).toBe('tool:{"when":"2026-01-02T03:04:05.000Z"}');
+    });
+
+    it('should keep results of calls with different nested arguments apart', () => {
+      service.configure({ enabled: true, defaultTtl: 60000 });
+
+      service.set(service.buildKey('tool', { filter: { owner: 'a' } }), 'result for a');
+
+      expect(service.get(service.buildKey('tool', { filter: { owner: 'b' } }))).toBeUndefined();
+      expect(service.get(service.buildKey('tool', { filter: { owner: 'a' } }))).toBe(
+        'result for a',
+      );
+    });
   });
 
   describe('invalidate', () => {

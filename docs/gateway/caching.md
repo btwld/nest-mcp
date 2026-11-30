@@ -42,20 +42,23 @@ McpGatewayModule.forRoot({
 
 ## How caching works
 
-1. When `GatewayService.callTool()` is called, it builds a cache key from the tool name and arguments (sorted deterministically).
+1. When `GatewayService.callTool()` is called, it builds a cache key from the tool name and the whole argument object.
 2. If a valid (non-expired) cache entry exists, it is returned immediately without contacting the upstream.
 3. If the upstream call succeeds (no error), the response is stored in the cache with the appropriate TTL. The whole result is stored, including `structuredContent` and `_meta`, so a cache hit returns the same structured result as the original call.
 4. Error responses are never cached.
 
 ### Cache key format
 
-The cache key is built as `toolName:sortedArgsJson`:
+The cache key is built as `toolName:argumentsJson`, where `argumentsJson` is the JSON form of the arguments with the properties of every object sorted by name:
 
 ```
 weather_forecast:{"city":"London","days":"3"}
+crm_search:{"filter":{"owner":"alice","tags":["open","urgent"]},"limit":10}
 ```
 
-Arguments are sorted by key to ensure consistent cache hits regardless of argument order.
+The key covers the arguments at every depth, so two calls share a cache entry only when all of their arguments are equal, nested objects and arrays included. The order of properties does not matter at any depth: `{ filter: { owner: 'alice', tags: [] } }` and `{ filter: { tags: [], owner: 'alice' } }` produce the same key. The order of array elements does matter: `['open', 'urgent']` and `['urgent', 'open']` produce different keys.
+
+Values are serialized the way `JSON.stringify` serializes them: a property whose value is `undefined` is left out, and a `Date` becomes its ISO string.
 
 For an upstream that resolves [per-caller credentials](./upstreams.md#per-caller-credentials), a result obtained with a caller's credentials is stored under that caller's principal and a digest of those credentials, so it is only served to a call made by the same principal with the same credentials. The key gets a `|caller:["<principal>","<credentials digest>"]` suffix:
 

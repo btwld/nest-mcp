@@ -2,6 +2,23 @@ import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { matchGlobPattern } from '../utils/pattern-matcher';
 import type { CacheConfig, CacheEntry, CacheRule } from './cache.interface';
 
+/**
+ * `JSON.stringify` replacer that writes the properties of every object in
+ * name order. It runs on each value before the value is serialized, so the
+ * objects nested in the returned copy are sorted in turn.
+ */
+function sortProperties(_key: string, value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  const source = value as Record<string, unknown>;
+  // `Object.fromEntries` defines own properties, so a property named
+  // `__proto__` stays part of the key.
+  return Object.fromEntries(
+    Object.keys(source)
+      .sort()
+      .map((name) => [name, source[name]]),
+  );
+}
+
 @Injectable()
 export class ResponseCacheService implements OnModuleDestroy {
   private readonly logger = new Logger(ResponseCacheService.name);
@@ -53,9 +70,14 @@ export class ResponseCacheService implements OnModuleDestroy {
     });
   }
 
+  /**
+   * The key of a tool call: the tool name and the JSON form of the whole
+   * argument object, with the properties of every object sorted by name.
+   * Calls share a key only when their arguments are equal at every depth;
+   * property order never matters, array order does.
+   */
   buildKey(toolName: string, args: Record<string, unknown>): string {
-    const sortedArgs = JSON.stringify(args, Object.keys(args).sort());
-    return `${toolName}:${sortedArgs}`;
+    return `${toolName}:${JSON.stringify(args, sortProperties)}`;
   }
 
   invalidate(key: string): void {
