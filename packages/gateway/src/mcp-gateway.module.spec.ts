@@ -640,6 +640,33 @@ describe('McpGatewayModule bootstrap and upstream sync', () => {
         (context as { signal: AbortSignal }).signal,
       );
     });
+
+    it('reads a URI under a template listed in the fallback form as requested', async () => {
+      gatewayService.listResourceTemplates.mockResolvedValue([
+        {
+          uriTemplate: 'gateway:back_office:notes%3A%2F%2F{id}',
+          name: 'note',
+          upstreamName: 'office',
+          originalUriTemplate: 'notes://{id}',
+        },
+      ]);
+      gatewayService.readResourceTemplate.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResourceTemplate('gateway:back_office:notes%3A%2F%2F{id}');
+      const context = ctx();
+      // Parsing leaves a fallback URI as it is, so no rebuilding is needed.
+      await registered?.instance?.[registered.methodName](
+        new URL('gateway:back_office:notes%3A%2F%2Frelease%20plan'),
+        { id: 'release plan' },
+        context,
+      );
+
+      expect(gatewayService.readResourceTemplate).toHaveBeenCalledWith(
+        'gateway:back_office:notes%3A%2F%2Frelease%20plan',
+        (context as { signal: AbortSignal }).signal,
+      );
+    });
   });
 
   describe('completions', () => {

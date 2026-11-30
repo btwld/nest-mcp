@@ -27,6 +27,7 @@ describe('GatewayService', () => {
   beforeEach(() => {
     router = {
       resolve: vi.fn(),
+      getPrefixForUpstream: vi.fn(),
     };
 
     toolAggregator = {
@@ -542,6 +543,7 @@ describe('GatewayService', () => {
 
     it('prefixes URIs of additional contents with the same gateway prefix', async () => {
       resourceAggregator.getCachedResources.mockReturnValue([cachedResource]);
+      router.getPrefixForUpstream.mockReturnValue('fs');
       upstreamManager.getClient.mockReturnValue({
         readResource: vi.fn().mockResolvedValue({
           contents: [
@@ -555,6 +557,75 @@ describe('GatewayService', () => {
 
       expect(result.contents.map((c) => c.uri)).toEqual(['fs://file:///a', 'fs://file:///a/child']);
     });
+
+    it('gives additional contents the URI the gateway lists them under', async () => {
+      resourceAggregator.getCachedResources.mockReturnValue([cachedResource]);
+      router.getPrefixForUpstream.mockReturnValue('fs');
+      upstreamManager.getClient.mockReturnValue({
+        readResource: vi.fn().mockResolvedValue({
+          contents: [
+            { uri: 'file:///a', text: 'a' },
+            { uri: 'urn:isbn:1', text: 'not a URL under the prefix' },
+          ],
+        }),
+      });
+
+      const result = await service.readResource('fs://file:///a');
+
+      expect(result.contents.map((c) => c.uri)).toEqual([
+        'fs://file:///a',
+        'gateway:fs:urn%3Aisbn%3A1',
+      ]);
+    });
+
+    // Gateway URI, upstream URI, prefix, and the gateway URI of a second content `profile://other`.
+    it.each([
+      [
+        'gateway:back_office:profile%3A%2F%2Fme',
+        'profile://me',
+        'back_office',
+        'gateway:back_office:profile%3A%2F%2Fother',
+      ],
+      [
+        'gateway:catalog:urn%3Aisbn%3A9780131103627',
+        'urn:isbn:9780131103627',
+        'catalog',
+        'catalog://profile://other',
+      ],
+      ['gateway::users%2F42', 'users/42', '', 'profile://other'],
+      // An unprefixed upstream URI that is itself a fallback URI.
+      [
+        'gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A1',
+        'gateway:catalog:urn%3Aisbn%3A1',
+        '',
+        'profile://other',
+      ],
+    ])(
+      'reads the fallback URI %s as %s upstream',
+      async (gatewayUri, upstreamUri, prefix, otherGatewayUri) => {
+        resourceAggregator.getCachedResources.mockReturnValue([
+          cachedResource,
+          { uri: gatewayUri, upstreamName: 'office', originalUri: upstreamUri },
+        ]);
+        router.getPrefixForUpstream.mockReturnValue(prefix);
+        const mockClient = {
+          readResource: vi.fn().mockResolvedValue({
+            contents: [
+              { uri: upstreamUri, text: 'hello' },
+              { uri: 'profile://other', text: 'related' },
+            ],
+          }),
+        };
+        upstreamManager.getClient.mockReturnValue(mockClient);
+
+        const result = await service.readResource(gatewayUri);
+
+        expect(upstreamManager.getClient).toHaveBeenCalledWith('office');
+        expect(router.getPrefixForUpstream).toHaveBeenCalledWith('office');
+        expect(mockClient.readResource).toHaveBeenCalledWith({ uri: upstreamUri }, undefined);
+        expect(result.contents.map((c) => c.uri)).toEqual([gatewayUri, otherGatewayUri]);
+      },
+    );
 
     it('maps an upstream -32002 to a gateway -32002 carrying the gateway URI', async () => {
       resourceAggregator.getCachedResources.mockReturnValue([cachedResource]);
@@ -828,6 +899,54 @@ describe('GatewayService', () => {
       expect(result.contents).toEqual([
         { uri: 'fs://file:///users/42/profile', text: 'user data' },
       ]);
+    });
+
+    describe('under a template listed in the fallback form', () => {
+      const templates = [
+        usersTemplate,
+        {
+          uriTemplate: 'gateway:back_office:notes%3A%2F%2F{id}',
+          upstreamName: 'office',
+          originalUriTemplate: 'notes://{id}',
+        },
+        {
+          uriTemplate: 'gateway:catalog:urn%3A{kind}%3A{id}',
+          upstreamName: 'catalog',
+          originalUriTemplate: 'urn:{kind}:{id}',
+        },
+      ];
+
+      it.each([
+        ['gateway:back_office:notes%3A%2F%2F42', 'notes://42', 'office'],
+        ['gateway:back_office:notes%3A%2F%2Frelease%20plan', 'notes://release%20plan', 'office'],
+        // Values holding characters the literal text is made of.
+        ['gateway:back_office:notes%3A%2F%2Fa%2Fb', 'notes://a%2Fb', 'office'],
+        ['gateway:back_office:notes%3A%2F%2Fa%3Ab', 'notes://a%3Ab', 'office'],
+        ['gateway:back_office:notes%3A%2F%2F%252F', 'notes://%252F', 'office'],
+        ['gateway:catalog:urn%3Aisbn%3A9780131103627', 'urn:isbn:9780131103627', 'catalog'],
+      ])('reads %s as %s upstream', async (gatewayUri, upstreamUri, upstreamName) => {
+        resourceTemplateAggregator.getCachedTemplates.mockReturnValue(templates);
+        const mockClient = {
+          readResource: vi.fn().mockResolvedValue({
+            contents: [{ uri: upstreamUri, text: 'data' }],
+          }),
+        };
+        upstreamManager.getClient.mockReturnValue(mockClient);
+
+        const result = await service.readResourceTemplate(gatewayUri);
+
+        expect(upstreamManager.getClient).toHaveBeenCalledWith(upstreamName);
+        expect(mockClient.readResource).toHaveBeenCalledWith({ uri: upstreamUri }, undefined);
+        expect(result.contents).toEqual([{ uri: gatewayUri, text: 'data' }]);
+      });
+
+      it('does not read a fallback URI of another upstream', async () => {
+        resourceTemplateAggregator.getCachedTemplates.mockReturnValue(templates);
+
+        await expect(
+          service.readResourceTemplate('gateway:front_office:notes%3A%2F%2F42'),
+        ).rejects.toMatchObject({ code: -32002 });
+      });
     });
 
     it('throws -32002 with data.uri when no template matches', async () => {
