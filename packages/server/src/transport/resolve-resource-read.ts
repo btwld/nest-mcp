@@ -59,10 +59,16 @@ export function normalizeResourceUriTemplate(uriTemplate: string): string | unde
   });
   const normalized = normalizeResourceUri(literal);
   // Dot-segment resolution can swallow an expression (`a://b/{c}/..`).
-  if (normalized === undefined || (normalized.match(PLACEHOLDER)?.length ?? 0) !== expressions.length) {
+  if (
+    normalized === undefined ||
+    (normalized.match(PLACEHOLDER)?.length ?? 0) !== expressions.length
+  ) {
     return undefined;
   }
-  return normalized.replace(PLACEHOLDER, (_placeholder, index: string) => expressions[Number(index)]);
+  return normalized.replace(
+    PLACEHOLDER,
+    (_placeholder, index: string) => expressions[Number(index)],
+  );
 }
 
 /** One template text and the SDK's matcher for it. */

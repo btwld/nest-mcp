@@ -389,11 +389,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
       // form (`crm://notes://42` becomes `crm://notes//42`). When the parsed
       // form no longer matches the template, the gateway URI is rebuilt from
       // the matched variables.
-      [template.name]: async (
-        uri: URL,
-        params: Record<string, string>,
-        ctx: McpExecutionContext,
-      ) =>
+      [template.name]: async (uri: URL, params: Record<string, string>, ctx: McpExecutionContext) =>
         this.gatewayService.readResourceTemplate(
           matchUriTemplate(template.uriTemplate, uri.href)
             ? uri.href
