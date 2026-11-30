@@ -675,6 +675,35 @@ describe('McpExecutorService', () => {
       });
     });
 
+    it('refuses a resource whose URI is not a valid URL, without calling its handler', async () => {
+      const handler = vi.fn();
+      registry.registerResource({
+        uri: 'back_office://profile://me',
+        name: 'profile',
+        methodName: 'getProfile',
+        target: Object,
+        instance: { getProfile: handler },
+      } as RegisteredResource);
+      registry.resourceTemplates.set('users/{userId}', {
+        uriTemplate: 'users/{userId}',
+        name: 'user',
+        methodName: 'getUser',
+        target: Object,
+        instance: { getUser: handler },
+      } as RegisteredResourceTemplate);
+
+      await expect(executor.readResource('back_office://profile://me', ctx)).rejects.toMatchObject({
+        message: 'Resource "back_office://profile://me" cannot be read: its URI is not a valid URL',
+        code: -32602,
+        data: { uri: 'back_office://profile://me' },
+      });
+      await expect(executor.readResource('users/42', ctx)).rejects.toMatchObject({
+        message: 'Resource "users/42" cannot be read: its URI is not a valid URL',
+        code: -32602,
+      });
+      expect(handler).not.toHaveBeenCalled();
+    });
+
     it('passes through result with contents property', async () => {
       const directResult = { contents: [{ uri: 'file:///x', text: 'raw' }] };
       const handler = vi.fn().mockResolvedValue(directResult);

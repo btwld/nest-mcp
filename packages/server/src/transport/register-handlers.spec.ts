@@ -525,8 +525,8 @@ describe('registerHandlers', () => {
   it('registers custom list request handlers on inner server', () => {
     registerHandlers(mockServer, mockRegistry, mockPipeline, ctx, mockOptions);
 
-    // 4 list handlers + 1 completion handler + 1 notification handler
-    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(5);
+    // 4 list handlers + 1 resource read handler + 1 completion handler
+    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(6);
   });
 
   it('list tools handler passes cursor and returns paginated result', async () => {
@@ -687,6 +687,119 @@ describe('registerHandlers', () => {
     });
   });
 
+  // --- resources/read ---
+
+  describe('resources/read handler', () => {
+    const extra = () => ({ signal: new AbortController().signal, requestId: 'req-read' });
+
+    function readHandler() {
+      registerHandlers(mockServer, mockRegistry, mockPipeline, ctx, mockOptions);
+      return findListHandler('resources/read');
+    }
+
+    function read(uri: string, requestExtra: Record<string, unknown> = extra()) {
+      return readHandler()({ method: 'resources/read', params: { uri } }, requestExtra);
+    }
+
+    beforeEach(() => {
+      const resources = [{ name: 'config', uri: 'app://config' }];
+      mockRegistry.getAllResources.mockReturnValue(resources);
+      mockRegistry.getResource = vi.fn((uri: string) => resources.find((r) => r.uri === uri));
+      mockRegistry.getAllResourceTemplates.mockReturnValue([
+        { name: 'repo-file', uriTemplate: 'repo://files/{+path}' },
+      ]);
+    });
+
+    it('reads a registered resource through the pipeline', async () => {
+      mockPipeline.readResource.mockResolvedValue({
+        contents: [{ uri: 'app://config', text: 'ok' }],
+      });
+
+      const result = await read('app://config');
+
+      expect(result).toEqual({ contents: [{ uri: 'app://config', text: 'ok' }] });
+      expect(mockPipeline.readResource).toHaveBeenCalledWith(
+        'app://config',
+        expect.objectContaining({ sessionId: 'test-session', signal: expect.any(AbortSignal) }),
+        undefined,
+      );
+    });
+
+    it('reads a resource whose registered URI a URL parser would rewrite', async () => {
+      const resources = [{ name: 'profile', uri: 'crm://profile://me' }];
+      mockRegistry.getAllResources.mockReturnValue(resources);
+      mockRegistry.getResource = vi.fn((uri: string) => resources.find((r) => r.uri === uri));
+
+      await read('crm://profile://me');
+      await read('crm://profile//me');
+
+      expect(mockPipeline.readResource.mock.calls.map(([uri]) => uri)).toEqual([
+        'crm://profile://me',
+        'crm://profile://me',
+      ]);
+    });
+
+    it('hands the pipeline the template variables only the SDK matcher extracts', async () => {
+      await read('repo://files/src/main.ts');
+
+      expect(mockPipeline.readResource).toHaveBeenCalledWith(
+        'repo://files/src/main.ts',
+        expect.objectContaining({ sessionId: 'test-session' }),
+        { uriTemplate: 'repo://files/{+path}', variables: { path: 'src/main.ts' } },
+      );
+    });
+
+    it('applies per-request auth and the request signal', async () => {
+      const controller = new AbortController();
+      const authInfo = { token: 't', clientId: 'client-1', scopes: ['resources:read'] };
+
+      await read('app://config', { signal: controller.signal, requestId: 'req-read', authInfo });
+
+      const requestCtx = mockPipeline.readResource.mock.calls[0][1];
+      expect(requestCtx.authInfo).toBe(authInfo);
+      expect(requestCtx.user).toEqual({ id: 'client-1', scopes: ['resources:read'] });
+      expect(requestCtx.signal).toBe(controller.signal);
+    });
+
+    it('hands a request it does not resolve to the handler the SDK installed', async () => {
+      const sdkHandler = vi.fn().mockResolvedValue({
+        contents: [{ uri: 'sdk://direct', text: 'from the sdk' }],
+      });
+      Object.assign(mockInnerServer, {
+        _requestHandlers: new Map([['resources/read', sdkHandler]]),
+      });
+      const requestExtra = extra();
+
+      const result = await read('sdk://direct', requestExtra);
+      await read('app://config');
+
+      expect(result).toEqual({ contents: [{ uri: 'sdk://direct', text: 'from the sdk' }] });
+      expect(sdkHandler).toHaveBeenCalledTimes(1);
+      expect(sdkHandler).toHaveBeenCalledWith(
+        { method: 'resources/read', params: { uri: 'sdk://direct' } },
+        requestExtra,
+      );
+      expect(mockPipeline.readResource).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an unknown URI with invalid params when the SDK installed no handler', async () => {
+      await expect(read('app://missing')).rejects.toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('Resource app://missing not found'),
+      });
+      await expect(read('not a uri')).rejects.toBeInstanceOf(SdkMcpError);
+      expect(mockPipeline.readResource).not.toHaveBeenCalled();
+    });
+
+    it('is not registered when the server declares no resources', () => {
+      mockRegistry.hasResources = false;
+      mockRegistry.hasResourceTemplates = false;
+      mockOptions = { ...mockOptions, capabilities: {} };
+
+      expect(readHandler()).toBeUndefined();
+    });
+  });
+
   // --- Completion ---
 
   it('completion handler delegates to pipeline.complete and returns formatted result', async () => {
@@ -809,8 +922,8 @@ describe('registerHandlers', () => {
 
     registerHandlers(mockServer, mockRegistry, mockPipeline, ctx, mockOptions);
 
-    // 4 list + 1 completion + 4 task proxy = 9 total setRequestHandler calls
-    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(9);
+    // 4 list + 1 resource read + 1 completion + 4 task proxy = 10 total setRequestHandler calls
+    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(10);
   });
 
   it('does not register task proxy handlers when taskHandlerConfig is undefined', () => {
@@ -818,8 +931,8 @@ describe('registerHandlers', () => {
 
     registerHandlers(mockServer, mockRegistry, mockPipeline, ctx, mockOptions);
 
-    // 4 list + 1 completion = 5 (no task proxy handlers)
-    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(5);
+    // 4 list + 1 resource read + 1 completion = 6 (no task proxy handlers)
+    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(6);
   });
 
   it('does not register task proxy handlers when tasks capability is not enabled', () => {
@@ -833,8 +946,8 @@ describe('registerHandlers', () => {
 
     registerHandlers(mockServer, mockRegistry, mockPipeline, ctx, mockOptions);
 
-    // 4 list + 1 completion = 5 (no task proxy handlers)
-    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(5);
+    // 4 list + 1 resource read + 1 completion = 6 (no task proxy handlers)
+    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(6);
   });
 
   it('task proxy listTasks handler forwards cursor and returns tasks', async () => {
@@ -1012,15 +1125,15 @@ describe('registerHandlers', () => {
       subscriptionManager as never,
     );
 
-    // 5 base handlers + 2 subscription handlers = 7 total
-    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(7);
+    // 6 base handlers + 2 subscription handlers = 8 total
+    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(8);
   });
 
   it('does not register subscription handlers when subscriptionManager is absent', () => {
     registerHandlers(mockServer, mockRegistry, mockPipeline, ctx, mockOptions);
 
-    // 5 base handlers only
-    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(5);
+    // 6 base handlers only
+    expect(mockInnerServer.setRequestHandler).toHaveBeenCalledTimes(6);
   });
 
   it('subscribe handler delegates to subscriptionManager.subscribe', async () => {

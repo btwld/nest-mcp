@@ -2,6 +2,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { UpstreamConfig } from '../upstream/upstream.interface';
 import type { ResolvedRoute, RoutingConfig } from './route-config.interface';
 
+/** A URI scheme: a letter followed by letters, digits, `+`, `-` or `.`. */
+const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*$/;
+
 @Injectable()
 export class RouterService {
   private readonly logger = new Logger(RouterService.name);
@@ -38,6 +41,7 @@ export class RouterService {
       (a, b) => b.length - a.length,
     );
     this.warnOnOverlappingPrefixes();
+    this.warnOnPrefixesUnusableAsUriScheme();
 
     this.logger.log(`Configured prefix routing for ${this.prefixToName.size} upstreams`);
   }
@@ -66,6 +70,21 @@ export class RouterService {
 
   getPrefixForUpstream(upstreamName: string): string | undefined {
     return this.nameToPrefix.get(upstreamName);
+  }
+
+  /**
+   * Resources are listed as `{prefix}://{upstream URI}`, so the prefix is the
+   * scheme of every gateway URI. With a prefix that is not a valid scheme
+   * those URIs are not valid URLs, and the server cannot serve them.
+   */
+  private warnOnPrefixesUnusableAsUriScheme(): void {
+    for (const [prefix, upstreamName] of this.prefixToName) {
+      // An empty prefix leaves resource URIs as the upstream lists them.
+      if (prefix === '' || URI_SCHEME.test(prefix)) continue;
+      this.logger.warn(
+        `Tool prefix "${prefix}" (upstream "${upstreamName}") is not a valid URI scheme (a letter followed by letters, digits, "+", "-" or "."): resources and resource templates of this upstream are listed under "${prefix}://" but cannot be read through the gateway.`,
+      );
+    }
   }
 
   /**

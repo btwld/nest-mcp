@@ -171,6 +171,29 @@ Templates may use simple variables (`{id}`), form-style query variables
 for a value that spans several path segments. Return values are handled as for
 `@Resource`.
 
+## How resource URIs are matched
+
+A resource is found by the URI a client sends in `resources/read`. The server keeps `uri` and
+`uriTemplate` exactly as you declare them, and clients may send a URI as it was listed or in the
+form their URL parser gives it (`new URL(uri).href` lowercases the scheme, resolves `.` and `..`,
+percent-encodes, and drops an empty port, so `crm://profile://me` becomes `crm://profile//me`).
+A request is resolved in this order:
+
+1. Its URL-normalized form against the declared text, resources before templates.
+2. A resource declared under a URI that normalization changes, such as
+   `docs://guides/Getting Started.md` or `crm://profile://me`: the request exactly as sent, then
+   the normalized forms of both sides (for a client that normalizes before sending).
+3. A template whose text normalization changes, such as `archive://notes://{id}`, by the
+   normalized forms of both sides.
+
+A resource handler runs for the declared URI, and the returned contents carry it, whichever form
+the client sent. A template handler receives the normalized request, and its variables always
+come from that form: `.` and `..` segments are resolved before a handler sees them.
+
+The URI has to be a valid URL, because handlers receive it as a `URL`. A read of a declared URI
+that is not one (a relative reference such as `users/42`, or a scheme with a character like `_`)
+fails with `-32602` and a message saying so.
+
 ## @Prompt
 
 Declares a method as an MCP prompt handler.

@@ -24,6 +24,10 @@ interface ParsedTemplate {
   queryParamNames: string[];
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function parseTemplate(template: string): ParsedTemplate {
   // Form-style query expansions are pulled out first so they don't pollute
   // the path regex; everything else is treated as the path portion.
@@ -35,7 +39,13 @@ function parseTemplate(template: string): ParsedTemplate {
   );
   const pathOnly = template.replace(QUERY_PARAM_RE, '');
   const pathParamNames = [...pathOnly.matchAll(PATH_PARAM_RE)].map((m) => m[1]);
-  const regexStr = pathOnly.replace(PATH_PARAM_RE, '([^/?]+)');
+  // Splitting on a pattern with one capture group alternates literal text
+  // (even indexes) with variable names (odd indexes). Literal text is matched
+  // as written: `.`, `+` or `(` in a template are not regex syntax.
+  const regexStr = pathOnly
+    .split(PATH_PARAM_RE)
+    .map((part, index) => (index % 2 === 1 ? '([^/?]+)' : escapeRegExp(part)))
+    .join('');
 
   return {
     pathRegex: new RegExp(`^${regexStr}$`),
