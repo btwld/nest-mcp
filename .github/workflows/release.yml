@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [main]
+    branches: [v1]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -68,7 +68,7 @@ jobs:
         if: failure() && steps.changesets.outcome == 'failure'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_BRANCH: changeset-release/main
+          RELEASE_BRANCH: changeset-release/v1
         run: |
           git fetch --quiet origin "$RELEASE_BRANCH" || exit 0
           ahead="$(git rev-list --count "$GITHUB_SHA..FETCH_HEAD")"
