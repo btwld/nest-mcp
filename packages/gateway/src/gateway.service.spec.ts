@@ -1434,14 +1434,14 @@ describe('GatewayService', () => {
         );
       });
 
-      it('caches the result under the principal of the caller', async () => {
+      it('caches the result under the principal and the credentials of the caller', async () => {
         await service.callTool('crm_whoami', {}, undefined, undefined, undefined, undefined, {
           caller: alice,
         });
 
-        expect(responseCache.get).toHaveBeenCalledWith('cache-key|caller:"alice"');
+        expect(responseCache.get).toHaveBeenCalledWith('cache-key|caller:["alice","fp-alice"]');
         expect(responseCache.set).toHaveBeenCalledWith(
-          'cache-key|caller:"alice"',
+          'cache-key|caller:["alice","fp-alice"]',
           expect.any(Object),
           'crm_whoami',
         );
@@ -1477,6 +1477,36 @@ describe('GatewayService', () => {
         expect(callerClient.callTool).toHaveBeenCalledTimes(2);
       });
 
+      it('never serves a cached result across credentials of the same principal', async () => {
+        const store = new Map<string, unknown>();
+        responseCache.get.mockImplementation((key: string) => store.get(key));
+        responseCache.set.mockImplementation((key: string, value: unknown) =>
+          store.set(key, value),
+        );
+        // Two users behind one OAuth client: same principal, different tokens.
+        upstreamManager.resolveCaller.mockImplementation(
+          async (_name: string, caller: { authInfo: { token: string } }) => ({
+            ...resolvedAlice,
+            principal: 'desktop-app',
+            fingerprint: `fp-${caller.authInfo.token}`,
+          }),
+        );
+        callerClient.callTool
+          .mockResolvedValueOnce({ content: [{ type: 'text', text: 'first user' }] })
+          .mockResolvedValueOnce({ content: [{ type: 'text', text: 'second user' }] });
+        const call = (token: string) =>
+          service.callTool('crm_whoami', {}, undefined, undefined, undefined, undefined, {
+            caller: { authInfo: { token, clientId: 'desktop-app', scopes: [] } },
+          });
+
+        const first = await call('one');
+        const second = await call('two');
+
+        expect(first.content).toEqual([{ type: 'text', text: 'first user' }]);
+        expect(second.content).toEqual([{ type: 'text', text: 'second user' }]);
+        expect(callerClient.callTool).toHaveBeenCalledTimes(2);
+      });
+
       it('serves a cached result without opening a connection', async () => {
         responseCache.get.mockReturnValue(toolResult);
 
@@ -1489,7 +1519,6 @@ describe('GatewayService', () => {
       it.each([
         ['an HTTP status error', Object.assign(new Error('Unauthorized'), { code: 401 })],
         ['a network error', new TypeError('fetch failed')],
-        ['a closed connection', Object.assign(new Error('Connection closed'), { code: -32000 })],
       ])('closes the connection after %s', async (_label, failure) => {
         callerClient.callTool.mockRejectedValue(failure);
 
@@ -1502,6 +1531,7 @@ describe('GatewayService', () => {
       it.each([
         ['a JSON-RPC error', Object.assign(new Error('Invalid params'), { code: -32602 })],
         ['a timeout', Object.assign(new Error('Request timed out'), { code: -32001 })],
+        ['an application error -32000', Object.assign(new Error('Out of stock'), { code: -32000 })],
       ])('keeps the connection after %s', async (_label, failure) => {
         callerClient.callTool.mockRejectedValue(failure);
 

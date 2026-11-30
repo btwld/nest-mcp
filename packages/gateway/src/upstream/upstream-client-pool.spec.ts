@@ -107,47 +107,47 @@ describe('UpstreamClientPool', () => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
 
-    it('opens a new connection when the credentials of the principal change', async () => {
+    it('opens a separate connection when the credentials of a principal differ', async () => {
       const first = await pool.acquire(caller('alice', 'old-token'));
       first.release();
 
       const second = await pool.acquire(caller('alice', 'new-token'));
+      second.release();
       await flush();
 
       expect(second.client).not.toBe(first.client);
       expect(asFake(second.client).caller.fingerprint).toBe('new-token');
-      expect(closedIds()).toEqual([asFake(first.client).id]);
-      expect(pool.size('crm')).toBe(1);
-    });
-
-    it('lets a call finish on the old connection before closing it', async () => {
-      const running = await pool.acquire(caller('alice', 'old-token'));
-
-      const next = await pool.acquire(caller('alice', 'new-token'));
-      await flush();
-      expect(next.client).not.toBe(running.client);
       expect(close).not.toHaveBeenCalled();
-
-      running.release();
-      await flush();
-      expect(closedIds()).toEqual([asFake(running.client).id]);
+      expect(pool.size('crm')).toBe(2);
     });
 
-    it('compares the auth provider and fetch of the credentials by identity', async () => {
-      const authProvider = {} as never;
-      const withProvider = (provider: never): ResolvedUpstreamCaller => ({
-        ...caller('alice'),
-        credentials: { authProvider: provider },
-      });
-
-      const first = await pool.acquire(withProvider(authProvider));
+    it('never hands a connection to a call with other credentials', async () => {
+      const first = await pool.acquire(caller('alice', 'token-one'));
+      const second = await pool.acquire(caller('alice', 'token-two'));
       first.release();
-      const same = await pool.acquire(withProvider(authProvider));
-      same.release();
-      const other = await pool.acquire(withProvider({} as never));
+      second.release();
 
-      expect(same.client).toBe(first.client);
-      expect(other.client).not.toBe(first.client);
+      const again = await Promise.all([
+        pool.acquire(caller('alice', 'token-two')),
+        pool.acquire(caller('alice', 'token-one')),
+      ]);
+
+      expect(again[0].client).toBe(second.client);
+      expect(again[1].client).toBe(first.client);
+      expect(connect).toHaveBeenCalledTimes(2);
+    });
+
+    it('closes the connection of superseded credentials once it has been idle', async () => {
+      const old = await pool.acquire(caller('alice', 'old-token'));
+      old.release();
+      await vi.advanceTimersByTimeAsync(600);
+      const current = await pool.acquire(caller('alice', 'new-token'));
+
+      await vi.advanceTimersByTimeAsync(400);
+
+      expect(closedIds()).toEqual([asFake(old.client).id]);
+      expect(pool.size('crm')).toBe(1);
+      current.release();
     });
   });
 
@@ -290,6 +290,33 @@ describe('UpstreamClientPool', () => {
       expect(again.client).toBe(alice.client);
     });
 
+    it('counts a discarded connection until its running calls finish', async () => {
+      limits.crm = { maxSize: 1, idleTimeoutMs: 1000 };
+      const failed = await pool.acquire(caller('alice'));
+      const running = await pool.acquire(caller('alice'));
+      failed.release({ discard: true });
+
+      await expect(pool.acquire(caller('bob'))).rejects.toThrow(
+        'All 1 per-caller connections to upstream "crm" are in use',
+      );
+      expect(connect).toHaveBeenCalledTimes(1);
+
+      running.release();
+      await expect(pool.acquire(caller('bob'))).resolves.toBeDefined();
+    });
+
+    it('never opens more than maxSize connections, whatever the credentials', async () => {
+      const leases = [];
+      for (let index = 0; index < 10; index++) {
+        const lease = await pool.acquire(caller('alice', `token-${index}`)).catch(() => undefined);
+        if (lease) leases.push(lease);
+        expect(pool.size('crm')).toBeLessThanOrEqual(3);
+      }
+
+      expect(leases).toHaveLength(3);
+      expect(connect).toHaveBeenCalledTimes(3);
+    });
+
     it('counts each upstream on its own', async () => {
       limits.erp = { maxSize: 1, idleTimeoutMs: 1000 };
       await pool.acquire(caller('alice', 'token', 'crm'));
@@ -323,11 +350,16 @@ describe('UpstreamClientPool', () => {
       failed.release({ discard: true });
       await flush();
       expect(close).not.toHaveBeenCalled();
-      expect(pool.size('crm')).toBe(0);
+      expect(pool.size('crm')).toBe(1);
+
+      // It is no longer handed out: the next call gets a new connection.
+      const fresh = await pool.acquire(caller('alice'));
+      expect(fresh.client).not.toBe(running.client);
 
       running.release();
       await flush();
-      expect(close).toHaveBeenCalledTimes(1);
+      expect(closedIds()).toEqual([asFake(running.client).id]);
+      expect(pool.size('crm')).toBe(1);
     });
 
     it('ignores a second release of the same lease', async () => {
@@ -416,11 +448,12 @@ describe('UpstreamClientPool', () => {
 
       await pool.closeUpstream('crm');
       expect(close).not.toHaveBeenCalled();
-      expect(pool.size('crm')).toBe(0);
+      expect(pool.size('crm')).toBe(1);
 
       running.release();
       await flush();
       expect(close).toHaveBeenCalledTimes(1);
+      expect(pool.size('crm')).toBe(0);
     });
 
     it('closes connections with running calls when forced', async () => {
@@ -463,6 +496,17 @@ describe('UpstreamClientPool', () => {
       );
       expect(pool.size('crm')).toBe(0);
       expect(pool.size('erp')).toBe(0);
+    });
+
+    it('closes a discarded connection that still has a running call', async () => {
+      const failed = await pool.acquire(caller('alice'));
+      const running = await pool.acquire(caller('alice'));
+      failed.release({ discard: true });
+
+      await pool.closeAll();
+
+      expect(closedIds()).toEqual([asFake(running.client).id]);
+      expect(pool.size('crm')).toBe(0);
     });
 
     it('waits for the connections to close', async () => {

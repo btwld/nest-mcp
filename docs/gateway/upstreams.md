@@ -159,6 +159,8 @@ Rules worth knowing:
 - **A caller's connection carries only what the resolver returned.** The upstream's static `headers`, `authProvider` and `fetch` are not applied to it. Return everything the connection needs, including non-credential headers.
 - **The resolver runs for every proxied call**, so keep it fast. Cache whatever is expensive to produce, such as an exchanged token, until it expires.
 - **`principal` identifies the caller.** It defaults to `user.id`, then `authInfo.extra.sub`, then `authInfo.clientId`. If the caller has none of them (an anonymous request you identify by a header, for example), return `principal` yourself, or the call is refused.
+- **A caller is a principal with a set of credentials.** Connections and cached results are only ever reused for the same principal *and* the same credentials, so two callers that end up with the same principal (several users behind one OAuth client whose tokens carry no subject, for example) are still kept apart as long as their credentials differ.
+- **Return stable `authProvider` and `fetch` objects.** Headers are compared by value, but `authProvider` and `fetch` are compared by identity. Keep one instance per caller and return it again: a new object on every call opens a new connection on every call.
 - **Errors.** Throw an `McpError` (for example `AuthorizationError`) to send your own message to the caller. Any other error is logged by the gateway and reported to the caller as `Could not resolve credentials for upstream "<name>"`, without the original message.
 
 A refused tool call returns an `isError` result with the message. A refused resource read or prompt get fails with the error. A refused completion returns no values.
@@ -174,14 +176,14 @@ A refused tool call returns an `isError` result with the message. A refused reso
 
 Because the catalog comes from the shared connection, the gateway's own credentials must be allowed to connect and list. Every downstream caller sees the same catalog, whatever their upstream permissions are. A call the caller is not allowed to make is refused by the upstream when it is made.
 
-Sampling and elicitation requests that an upstream sends during a tool call on a caller's connection are forwarded to that caller only. The response cache keeps results obtained with a caller's credentials apart per principal (see [Caching](./caching.md)).
+Sampling and elicitation requests that an upstream sends during a tool call on a caller's connection are forwarded to that caller only. The response cache keeps results obtained with a caller's credentials apart per principal and credentials (see [Caching](./caching.md)).
 
 #### Connection pool
 
-The credentials of an MCP connection are fixed when it is opened, so the gateway keeps one connection per upstream and principal in a pool:
+The credentials of an MCP connection are fixed when it is opened, so the gateway keeps one connection per upstream, principal and set of credentials in a pool:
 
 - Connections are opened on a caller's first call, never at startup, and reused by that principal's later calls and other sessions.
-- When the resolver returns different credentials for a principal (a rotated token, for example), the pooled connection is replaced. Calls already running on the old connection finish first.
+- When the resolver returns different credentials for a principal (a rotated token, for example), a new connection is opened for them. The connection with the previous credentials is no longer used and closes once it has been idle for `idleTimeoutMs`, or earlier if the pool needs the room.
 - A connection that fails at the connection level (the upstream answers with an HTTP error such as `401`, the network fails, the connection closes) is closed, and the next call opens a new one with freshly resolved credentials.
 - After the upstream [reconnects](#reconnection), the pooled connections for it are dropped and reopened on demand.
 - All pooled connections are closed when the upstream is disconnected and when the application shuts down.
@@ -199,10 +201,10 @@ The credentials of an MCP connection are fixed when it is opened, so the gateway
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `maxSize` | `number` | `100` | Maximum number of per-caller connections kept for this upstream. At the limit, the least recently used connection with no call in flight is closed to make room. If every connection has a call in flight, the new caller's call is refused with an error that names the limit. |
+| `maxSize` | `number` | `100` | Maximum number of per-caller connections open to this upstream at any time. At the limit, the least recently used connection with no call in flight is closed to make room. If every connection has a call in flight, the new caller's call is refused with an error that names the limit. |
 | `idleTimeoutMs` | `number` | `300000` | Time a connection may stay unused before it is closed. `0` closes a connection as soon as its last call finishes. `Number.POSITIVE_INFINITY` keeps idle connections until `maxSize` evicts them. |
 
-The limits are per upstream. Each pooled connection is one MCP session on the upstream, so size `maxSize` for the number of callers you expect to be active within `idleTimeoutMs`. `UpstreamManagerService.getCallerConnectionCount(name)` reports the current number.
+The limits are per upstream. Each pooled connection is one MCP session on the upstream, so size `maxSize` for the number of callers you expect to be active within `idleTimeoutMs`. `UpstreamManagerService.getCallerConnectionCount(name)` reports the number currently open.
 
 A connection's handshake is bounded by the upstream's `timeout` when it is set.
 
@@ -344,7 +346,7 @@ export class MyService {
 | `reconnect(name)` | Start (or join) a reconnect cycle. Resolves to `true` once the upstream is connected again. |
 | `resolveCaller(name, caller?)` | Run the upstream's `callerCredentials` resolver for a caller. Resolves to `undefined` when the call belongs on the shared connection; rejects when the call must be refused. |
 | `acquireCallerClient(resolved)` | Check out the pooled connection for resolved caller credentials. Returns a lease `{ client, release() }`; call `release()` when the call is done. |
-| `getCallerConnectionCount(name)` | Number of per-caller connections currently pooled for an upstream. |
+| `getCallerConnectionCount(name)` | Number of per-caller connections currently open to an upstream. |
 | `bindCallerForwarders(client, forwarders)` | Route sampling and elicitation requests arriving on a per-caller connection to the given callbacks. Returns the function that stops the forwarding. |
 | `isReconnecting(name)` | Whether a reconnect cycle is in progress. |
 | `onUpstreamChange(listener)` | Subscribe to `UpstreamChangeEvent`s (`{ upstreamName, kinds, reason: 'list_changed' \| 'reconnected' }`). Returns an unsubscribe function. |

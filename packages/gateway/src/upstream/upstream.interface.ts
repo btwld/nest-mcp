@@ -4,7 +4,13 @@ import type { McpAuthInfo, McpAuthenticatedUser } from '@nest-mcp/common';
 
 export type UpstreamTransportType = 'streamable-http' | 'sse' | 'stdio';
 
-/** Credentials of one upstream connection. HTTP transports only. */
+/**
+ * Credentials of one upstream connection. HTTP transports only.
+ *
+ * When a `callerCredentials` resolver returns them, `headers` are compared by
+ * value and `authProvider` and `fetch` by identity to decide whether a pooled
+ * connection can be reused: return the same objects for the same caller.
+ */
 export interface UpstreamCredentials {
   /** HTTP headers sent with every request of the connection, for example `Authorization`. */
   headers?: Record<string, string>;
@@ -35,9 +41,10 @@ export interface UpstreamCallerContext extends UpstreamCaller {
 /** Credentials a {@link UpstreamCallerCredentialsResolver} returns for one caller. */
 export interface UpstreamCallerCredentials extends UpstreamCredentials {
   /**
-   * Identifies the caller's pooled connection. Defaults to `user.id`, then
-   * `authInfo.extra.sub`, then `authInfo.clientId`. Required when the caller
-   * has none of them.
+   * Who the caller is on the upstream. Together with the credentials it
+   * identifies the caller's pooled connection and cached results. Defaults to
+   * `user.id`, then `authInfo.extra.sub`, then `authInfo.clientId`. Required
+   * when the caller has none of them.
    */
   principal?: string;
 }
@@ -58,7 +65,7 @@ export type UpstreamCallerCredentialsResolver = (
 /** Limits of the per-caller connection pool of one upstream. */
 export interface UpstreamCallerPoolOptions {
   /**
-   * Maximum number of per-caller connections kept for this upstream (default
+   * Maximum number of per-caller connections open to this upstream (default
    * 100). At the limit the least recently used idle connection is closed to
    * make room; when every connection is in use the call is refused.
    */

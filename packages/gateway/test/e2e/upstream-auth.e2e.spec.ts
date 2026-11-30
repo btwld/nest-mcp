@@ -324,16 +324,20 @@ describe('gateway upstream authentication e2e', () => {
     );
   });
 
-  it('reconnects a caller whose credentials were rotated', async () => {
+  it('opens a new connection for a caller whose credentials were rotated', async () => {
     exchangedTokens.alice = 'crm-token-alice-rotated';
     try {
       expect(await whoami(alice)).toBe('crm sees alice');
       expect(presentedToCrm).toContain('crm-token-alice-rotated');
       expect(await whoami(bob)).toBe('crm sees bob');
-      expect(callerConnections()).toBe(2);
+      // Alice's previous connection stays pooled until it has been idle long enough.
+      expect(callerConnections()).toBe(3);
     } finally {
       exchangedTokens.alice = 'crm-token-alice';
     }
+
+    expect(await whoami(alice)).toBe('crm sees alice');
+    expect(callerConnections()).toBe(3);
   });
 });
 

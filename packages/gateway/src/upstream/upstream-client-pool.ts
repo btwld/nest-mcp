@@ -2,7 +2,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   type ResolvedUpstreamCaller,
   type UpstreamCallerPoolLimits,
-  sameCredentials,
+  callerKey,
 } from './upstream-credentials';
 
 /** Longest delay `setTimeout` accepts; longer idle timeouts are capped to it. */
@@ -31,6 +31,8 @@ export interface UpstreamClientPoolHost {
 
 interface PoolEntry {
   readonly caller: ResolvedUpstreamCaller;
+  /** {@link callerKey} of the caller: principal and credentials. */
+  readonly key: string;
   /** Settles when the connection is established (or failed to be). */
   ready: Promise<Client>;
   /** Calls currently running on the connection. */
@@ -42,15 +44,21 @@ interface PoolEntry {
 }
 
 /**
- * Bounded, lazily filled pool of upstream connections keyed by upstream and
- * principal. A principal has at most one pooled connection per upstream; it
- * is replaced when the principal's credentials change, closed after
+ * Bounded, lazily filled pool of upstream connections. A connection belongs
+ * to one principal with one set of credentials on one upstream, and is only
+ * ever handed to calls that resolve to exactly those. It is closed after
  * `idleTimeoutMs` without calls, and evicted (least recently used first) when
- * the upstream already holds `maxSize` connections.
+ * the upstream already has `maxSize` connections open.
  */
 export class UpstreamClientPool {
-  /** upstream name -> principal -> entry, least recently used first. */
-  private readonly entries = new Map<string, Map<string, PoolEntry>>();
+  /** upstream name -> caller key -> reusable connection, least recently used first. */
+  private readonly reusable = new Map<string, Map<string, PoolEntry>>();
+  /**
+   * upstream name -> every connection that is open or being opened, including
+   * those that are no longer handed out but still finish a call. This is what
+   * `maxSize` bounds.
+   */
+  private readonly open = new Map<string, Set<PoolEntry>>();
   private readonly pendingCloses = new Set<Promise<void>>();
   private closed = false;
 
@@ -58,9 +66,9 @@ export class UpstreamClientPool {
 
   /**
    * Check out the caller's connection, opening it first when the pool has
-   * none for this principal or the pooled one carries other credentials.
-   * Rejects when the connection cannot be opened or when the upstream's pool
-   * is full and every connection in it is in use.
+   * none for this principal and these credentials. Rejects when the
+   * connection cannot be opened or when the upstream already has `maxSize`
+   * connections and every one of them is in use.
    */
   async acquire(caller: ResolvedUpstreamCaller): Promise<UpstreamClientLease> {
     if (this.closed) {
@@ -92,62 +100,54 @@ export class UpstreamClientPool {
     };
   }
 
-  /** Number of connections currently pooled for an upstream. */
+  /** Number of per-caller connections currently open to an upstream. */
   size(upstreamName: string): number {
-    return this.entries.get(upstreamName)?.size ?? 0;
+    return this.open.get(upstreamName)?.size ?? 0;
   }
 
   /**
-   * Drop every pooled connection of an upstream. Idle connections close now.
+   * Drop every connection of an upstream. Idle connections close now.
    * Connections with calls in flight close when those calls finish, or
    * immediately with `force`. Later calls open fresh connections.
    */
   async closeUpstream(upstreamName: string, options: { force?: boolean } = {}): Promise<void> {
-    for (const entry of [...(this.entries.get(upstreamName)?.values() ?? [])]) {
+    for (const entry of [...(this.open.get(upstreamName) ?? [])]) {
       this.retire(entry);
       if (options.force) this.close(entry);
     }
-    this.entries.delete(upstreamName);
     await this.settle();
   }
 
   /** Close every connection, in use or not, and refuse further checkouts. */
   async closeAll(): Promise<void> {
     this.closed = true;
-    for (const pool of [...this.entries.values()]) {
-      for (const entry of [...pool.values()]) {
+    for (const entries of [...this.open.values()]) {
+      for (const entry of [...entries]) {
         this.retire(entry);
         this.close(entry);
       }
     }
-    this.entries.clear();
     await this.settle();
   }
 
   private checkOut(caller: ResolvedUpstreamCaller): PoolEntry {
-    const { upstreamName, principal } = caller;
-    let pool = this.entries.get(upstreamName);
+    const { upstreamName } = caller;
+    const key = callerKey(caller);
+    let pool = this.reusable.get(upstreamName);
     if (!pool) {
       pool = new Map();
-      this.entries.set(upstreamName, pool);
+      this.reusable.set(upstreamName, pool);
     }
 
-    let entry = pool.get(principal);
-    if (entry && !sameCredentials(entry.caller, caller)) {
-      // The principal's credentials changed (a rotated token, for example):
-      // the pooled connection still authenticates with the old ones.
-      this.retire(entry);
-      entry = undefined;
-    }
-
+    let entry = pool.get(key);
     if (entry) {
-      pool.delete(principal);
+      pool.delete(key);
     } else {
       this.makeRoom(upstreamName, pool);
-      entry = this.open(caller);
+      entry = this.openEntry(caller, key);
     }
     // (Re-)insert last: the map's order is the least-recently-used order.
-    pool.set(principal, entry);
+    pool.set(key, entry);
 
     entry.leases++;
     this.clearIdleTimer(entry);
@@ -162,14 +162,23 @@ export class UpstreamClientPool {
     else this.armIdleTimer(entry);
   }
 
-  private open(caller: ResolvedUpstreamCaller): PoolEntry {
+  private openEntry(caller: ResolvedUpstreamCaller, key: string): PoolEntry {
     const entry: PoolEntry = {
       caller,
+      key,
       ready: undefined as unknown as Promise<Client>,
       leases: 0,
       retired: false,
       closing: false,
     };
+
+    let open = this.open.get(caller.upstreamName);
+    if (!open) {
+      open = new Set();
+      this.open.set(caller.upstreamName, open);
+    }
+    open.add(entry);
+
     entry.ready = this.host.connect(caller).then(
       (client) => {
         // A connection that closes on its own must not be handed out again.
@@ -184,29 +193,37 @@ export class UpstreamClientPool {
     return entry;
   }
 
-  /** Evict the least recently used idle connection when the upstream's pool is full. */
+  /**
+   * Make sure the upstream has fewer than `maxSize` open connections by
+   * closing its least recently used idle ones.
+   */
   private makeRoom(upstreamName: string, pool: Map<string, PoolEntry>): void {
     const { maxSize } = this.host.limits(upstreamName);
-    if (pool.size < maxSize) return;
 
-    for (const candidate of pool.values()) {
-      if (candidate.leases > 0) continue;
-      this.retire(candidate);
-      return;
+    while (this.size(upstreamName) >= maxSize) {
+      let idle: PoolEntry | undefined;
+      for (const candidate of pool.values()) {
+        if (candidate.leases > 0) continue;
+        idle = candidate;
+        break;
+      }
+      if (!idle) {
+        throw new Error(
+          `All ${maxSize} per-caller connections to upstream "${upstreamName}" are in use; raise "callerPool.maxSize" or retry later`,
+        );
+      }
+      this.retire(idle);
     }
-    throw new Error(
-      `All ${maxSize} per-caller connections to upstream "${upstreamName}" are in use; raise "callerPool.maxSize" or retry later`,
-    );
   }
 
-  /** Take a connection out of the pool; it closes once no call is using it. */
+  /** Stop handing a connection out; it closes once no call is using it. */
   private retire(entry: PoolEntry): void {
     if (entry.retired) return;
     entry.retired = true;
     this.clearIdleTimer(entry);
 
-    const pool = this.entries.get(entry.caller.upstreamName);
-    if (pool?.get(entry.caller.principal) === entry) pool.delete(entry.caller.principal);
+    const pool = this.reusable.get(entry.caller.upstreamName);
+    if (pool?.get(entry.key) === entry) pool.delete(entry.key);
 
     if (entry.leases === 0) this.close(entry);
   }
@@ -214,6 +231,7 @@ export class UpstreamClientPool {
   private close(entry: PoolEntry): void {
     if (entry.closing) return;
     entry.closing = true;
+    this.open.get(entry.caller.upstreamName)?.delete(entry);
 
     const closed: Promise<void> = entry.ready
       .then(

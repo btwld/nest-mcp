@@ -1144,6 +1144,34 @@ describe('UpstreamManagerService', () => {
         await handlersOf(clientAt(1)).sampling({ params: {} });
         expect(newer).toHaveBeenCalledTimes(1);
       });
+
+      it('keeps forwarding for an older call after a newer call of the same caller ends', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const older = vi.fn().mockResolvedValue(samplingResult);
+        const newer = vi.fn().mockResolvedValue(samplingResult);
+
+        service.bindCallerForwarders(lease.client, { createMessage: older });
+        const stopNewer = service.bindCallerForwarders(lease.client, { createMessage: newer });
+        stopNewer();
+        stopNewer();
+
+        await handlersOf(clientAt(1)).sampling({ params: {} });
+        expect(older).toHaveBeenCalledTimes(1);
+        expect(newer).not.toHaveBeenCalled();
+      });
+
+      it('skips a newer call that cannot take the request', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const older = vi.fn().mockResolvedValue({ action: 'accept', content: {} });
+
+        service.bindCallerForwarders(lease.client, { elicit: older });
+        service.bindCallerForwarders(lease.client, { createMessage: vi.fn() });
+
+        await handlersOf(clientAt(1)).elicitation({ params: { message: 'hi' } });
+        expect(older).toHaveBeenCalledTimes(1);
+      });
     });
 
     describe('lifecycle', () => {

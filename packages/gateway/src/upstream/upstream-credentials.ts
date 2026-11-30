@@ -23,11 +23,18 @@ export interface UpstreamCallerPoolLimits {
 /** The credentials resolved for one downstream caller on one upstream. */
 export interface ResolvedUpstreamCaller {
   upstreamName: string;
-  /** Identifies the caller's pooled connection, and the caller's entries in the response cache. */
+  /** Who the caller is on the upstream. */
   principal: string;
   /** Everything the caller's connection is authenticated with. */
   credentials: UpstreamCredentials;
-  /** Digest of the credential headers; a different value means the credentials changed. */
+  /**
+   * Digest of the credentials: the headers, and which `authProvider` and
+   * `fetch` objects they use. Two resolutions with the same value
+   * authenticate identically. Together with `principal` it identifies the
+   * caller's pooled connection and the caller's entries in the response
+   * cache, so callers that share a principal but not their credentials are
+   * still kept apart.
+   */
   fingerprint: string;
 }
 
@@ -154,25 +161,45 @@ export async function resolveCallerCredentials(
       ...(result.authProvider ? { authProvider: result.authProvider } : {}),
       ...(result.fetch ? { fetch: result.fetch } : {}),
     },
-    fingerprint: fingerprintHeaders(headers),
+    fingerprint: fingerprintCredentials(headers, result.authProvider, result.fetch),
   };
 }
 
-/** Whether two resolutions for the same principal authenticate with the same credentials. */
-export function sameCredentials(a: ResolvedUpstreamCaller, b: ResolvedUpstreamCaller): boolean {
-  return (
-    a.fingerprint === b.fingerprint &&
-    a.credentials.authProvider === b.credentials.authProvider &&
-    a.credentials.fetch === b.credentials.fetch
-  );
+/** Key of a caller's pooled connection and response cache entries. */
+export function callerKey(caller: ResolvedUpstreamCaller): string {
+  return JSON.stringify([caller.principal, caller.fingerprint]);
 }
 
-/** Stable digest of a header set (names are case-insensitive, order does not matter). */
-function fingerprintHeaders(headers: Record<string, string>): string {
+/** Numbers handed to the `authProvider` and `fetch` objects seen so far, to tell them apart. */
+const objectIdentities = new WeakMap<object, number>();
+let lastObjectIdentity = 0;
+
+function identityOf(value: object | undefined): number | null {
+  if (!value) return null;
+  let identity = objectIdentities.get(value);
+  if (identity === undefined) {
+    identity = ++lastObjectIdentity;
+    objectIdentities.set(value, identity);
+  }
+  return identity;
+}
+
+/**
+ * Stable digest of a set of credentials. Header names are case-insensitive
+ * and their order does not matter; `authProvider` and `fetch` count by
+ * object identity.
+ */
+function fingerprintCredentials(
+  headers: Record<string, string>,
+  authProvider: object | undefined,
+  fetch: object | undefined,
+): string {
   const entries = Object.entries(headers)
     .map(([name, value]) => [name.toLowerCase(), value])
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+  return createHash('sha256')
+    .update(JSON.stringify([entries, identityOf(authProvider), identityOf(fetch)]))
+    .digest('hex');
 }
 
 /**

@@ -15,13 +15,14 @@ that caller, for example headers carrying a token obtained with a token exchange
 resource reads, prompt gets and completions then run on a connection that carries only those
 credentials, so the upstream sees the real caller.
 
-- Per-caller connections live in a pool keyed by upstream and principal. It is filled on demand,
-  evicts idle connections after `callerPool.idleTimeoutMs` (default 5 minutes), holds at most
-  `callerPool.maxSize` connections per upstream (default 100) and is closed on shutdown.
+- Per-caller connections live in a pool keyed by upstream, principal and credentials. It is filled
+  on demand, evicts idle connections after `callerPool.idleTimeoutMs` (default 5 minutes), holds at
+  most `callerPool.maxSize` connections per upstream (default 100) and is closed on shutdown.
 - The resolver fails closed: a caller is refused when it throws or returns nothing. Returning
   `'shared'` uses the gateway's shared connection for that caller.
-- The response cache keeps results obtained with a caller's credentials apart per principal, and
-  sampling and elicitation requests on a caller's connection are forwarded to that caller only.
+- The response cache keeps results obtained with a caller's credentials apart per principal and
+  credentials, and sampling and elicitation requests on a caller's connection are forwarded to
+  that caller only.
 
 The access token a caller presents to the gateway is never forwarded to an upstream implicitly;
 the MCP authorization specification forbids token passthrough. `callerTokenPassthrough()` is an

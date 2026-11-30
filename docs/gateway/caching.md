@@ -57,13 +57,13 @@ weather_forecast:{"city":"London","days":"3"}
 
 Arguments are sorted by key to ensure consistent cache hits regardless of argument order.
 
-For an upstream that resolves [per-caller credentials](./upstreams.md#per-caller-credentials), a result obtained with a caller's credentials is stored under that caller's principal, so it is never served to another caller. The key gets a `|caller:"<principal>"` suffix:
+For an upstream that resolves [per-caller credentials](./upstreams.md#per-caller-credentials), a result obtained with a caller's credentials is stored under that caller's principal and a digest of those credentials, so it is only served to a call made by the same principal with the same credentials. The key gets a `|caller:["<principal>","<credentials digest>"]` suffix:
 
 ```
-crm_list_accounts:{"region":"emea"}|caller:"alice"
+crm_list_accounts:{"region":"emea"}|caller:["alice","9f2c…"]
 ```
 
-Calls that the resolver sends to the shared connection use the plain key.
+A caller whose credentials change (a rotated token, for example) starts with an empty cache. Calls that the resolver sends to the shared connection use the plain key.
 
 ## TTL resolution
 

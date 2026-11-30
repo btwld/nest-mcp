@@ -31,7 +31,7 @@ import type { AggregatedTool } from './routing/tool-aggregator.service';
 import { RequestTransformService } from './transform/request-transform.service';
 import { ResponseTransformService } from './transform/response-transform.service';
 import type { ToolCallResponse } from './transform/response-transform.service';
-import type { ResolvedUpstreamCaller } from './upstream/upstream-credentials';
+import { type ResolvedUpstreamCaller, callerKey } from './upstream/upstream-credentials';
 import { UpstreamManagerService } from './upstream/upstream-manager.service';
 import type { UpstreamCaller } from './upstream/upstream.interface';
 import { extractErrorMessage } from './utils/error-utils';
@@ -41,9 +41,6 @@ export const MCP_RESOURCE_NOT_FOUND_CODE = -32002;
 
 /** SDK error code raised when an upstream request exceeds its timeout. */
 const SDK_REQUEST_TIMEOUT_CODE = -32001;
-
-/** SDK error code raised when the connection closes while a request is pending. */
-const SDK_CONNECTION_CLOSED_CODE = -32000;
 
 type UpstreamClient = NonNullable<ReturnType<UpstreamManagerService['getClient']>>;
 
@@ -103,14 +100,14 @@ function errorCode(error: unknown): number | undefined {
 
 /**
  * Whether a failed upstream request says the connection itself is unusable.
- * JSON-RPC errors answered by the upstream carry a negative code and leave
- * the connection intact; an HTTP status (401 for expired credentials, 404 for
- * a session the upstream no longer knows), a network failure or a closed
- * connection do not.
+ * JSON-RPC errors carry a negative code and leave the connection intact; an
+ * HTTP status (401 for expired credentials, 404 for a session the upstream
+ * no longer knows) or a network failure do not. A connection that closes is
+ * dropped by the pool itself.
  */
 function isConnectionFailure(error: unknown): boolean {
   const code = errorCode(error);
-  return code === undefined || code >= 0 || code === SDK_CONNECTION_CLOSED_CODE;
+  return code === undefined || code >= 0;
 }
 
 @Injectable()
@@ -205,7 +202,7 @@ export class GatewayService {
       }
     }
 
-    // Check cache. Results obtained with a caller's credentials are kept apart per principal.
+    // Check cache. Results obtained with a caller's credentials are kept apart per caller.
     const cacheKey = this.buildCacheKey(toolName, args, caller);
     const cached = this.responseCache.get<GatewayCallToolResult>(cacheKey);
     if (cached) {
@@ -624,8 +621,8 @@ export class GatewayService {
 
   /**
    * Response cache key of a tool call. A result obtained with a caller's
-   * credentials is stored under the caller's principal, so it is never served
-   * to another caller.
+   * credentials is stored under the caller's principal and credentials, so
+   * it is only ever served to a call made with the same ones.
    */
   private buildCacheKey(
     toolName: string,
@@ -633,7 +630,7 @@ export class GatewayService {
     caller?: ResolvedUpstreamCaller,
   ): string {
     const key = this.responseCache.buildKey(toolName, args);
-    return caller ? `${key}|caller:${JSON.stringify(caller.principal)}` : key;
+    return caller ? `${key}|caller:${callerKey(caller)}` : key;
   }
 
   /**

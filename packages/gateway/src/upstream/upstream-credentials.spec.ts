@@ -5,11 +5,11 @@ import {
   DEFAULT_CALLER_POOL_MAX_SIZE,
   UpstreamCredentialsError,
   assertUpstreamAuthConfig,
+  callerKey,
   callerTokenPassthrough,
   defaultCallerPrincipal,
   resolveCallerCredentials,
   resolveCallerPoolLimits,
-  sameCredentials,
 } from './upstream-credentials';
 import type { ResolvedUpstreamCaller } from './upstream-credentials';
 import type { UpstreamCaller, UpstreamConfig } from './upstream.interface';
@@ -286,51 +286,93 @@ describe('resolveCallerCredentials', () => {
   });
 });
 
-describe('sameCredentials', () => {
-  const resolve = async (credentials: object): Promise<ResolvedUpstreamCaller> => {
+describe('credential fingerprint and caller key', () => {
+  const resolve = async (
+    credentials: object,
+    caller: UpstreamCaller = alice,
+  ): Promise<ResolvedUpstreamCaller> => {
     const resolved = await resolveCallerCredentials(
       http({ callerCredentials: () => credentials }),
-      alice,
+      caller,
     );
     if (!resolved) throw new Error('expected credentials');
     return resolved;
   };
+  const fingerprint = async (credentials: object) => (await resolve(credentials)).fingerprint;
 
   it('treats header order and header name case as irrelevant', async () => {
-    const a = await resolve({ headers: { Authorization: 'Bearer t', 'X-Tenant': '7' } });
-    const b = await resolve({ headers: { 'x-tenant': '7', authorization: 'Bearer t' } });
+    const a = await fingerprint({ headers: { Authorization: 'Bearer t', 'X-Tenant': '7' } });
+    const b = await fingerprint({ headers: { 'x-tenant': '7', authorization: 'Bearer t' } });
 
-    expect(sameCredentials(a, b)).toBe(true);
+    expect(a).toBe(b);
   });
 
-  it('detects a changed header value', async () => {
-    const a = await resolve({ headers: { Authorization: 'Bearer old' } });
-    const b = await resolve({ headers: { Authorization: 'Bearer new' } });
+  it('changes with a header value', async () => {
+    const a = await fingerprint({ headers: { Authorization: 'Bearer old' } });
+    const b = await fingerprint({ headers: { Authorization: 'Bearer new' } });
 
-    expect(sameCredentials(a, b)).toBe(false);
+    expect(a).not.toBe(b);
   });
 
-  it('detects an added header', async () => {
-    const a = await resolve({ headers: { Authorization: 'Bearer t' } });
-    const b = await resolve({ headers: { Authorization: 'Bearer t', 'X-Tenant': '7' } });
+  it('changes with an added header', async () => {
+    const a = await fingerprint({ headers: { Authorization: 'Bearer t' } });
+    const b = await fingerprint({ headers: { Authorization: 'Bearer t', 'X-Tenant': '7' } });
 
-    expect(sameCredentials(a, b)).toBe(false);
+    expect(a).not.toBe(b);
   });
 
-  it('compares the auth provider and fetch by identity', async () => {
+  it('tells auth providers and fetch implementations apart by identity', async () => {
     const authProvider = {};
     const fetch = vi.fn();
 
-    expect(sameCredentials(await resolve({ authProvider }), await resolve({ authProvider }))).toBe(
-      true,
-    );
-    expect(
-      sameCredentials(await resolve({ authProvider }), await resolve({ authProvider: {} })),
-    ).toBe(false);
-    expect(sameCredentials(await resolve({ fetch }), await resolve({ fetch }))).toBe(true);
-    expect(sameCredentials(await resolve({ fetch }), await resolve({ fetch: vi.fn() }))).toBe(
-      false,
-    );
+    expect(await fingerprint({ authProvider })).toBe(await fingerprint({ authProvider }));
+    expect(await fingerprint({ authProvider })).not.toBe(await fingerprint({ authProvider: {} }));
+    expect(await fingerprint({ fetch })).toBe(await fingerprint({ fetch }));
+    expect(await fingerprint({ fetch })).not.toBe(await fingerprint({ fetch: vi.fn() }));
+    expect(await fingerprint({ authProvider })).not.toBe(await fingerprint({ fetch }));
+    expect(await fingerprint({})).not.toBe(await fingerprint({ authProvider }));
+  });
+
+  it('does not contain the credentials', async () => {
+    const value = await fingerprint({ headers: { Authorization: 'Bearer secret-token' } });
+
+    expect(value).toMatch(/^[0-9a-f]{64}$/);
+    expect(value).not.toContain('secret-token');
+  });
+
+  it('gives the same caller key to the same principal with the same credentials', async () => {
+    const headers = { Authorization: 'Bearer t' };
+
+    expect(callerKey(await resolve({ headers }))).toBe(callerKey(await resolve({ headers })));
+  });
+
+  it('keeps callers that share a principal but not their credentials apart', async () => {
+    // Two users of one OAuth client whose tokens carry no subject.
+    const sharedClient = (token: string): UpstreamCaller => ({
+      authInfo: { token, clientId: 'desktop-app', scopes: [] },
+    });
+    const first = await resolve({ headers: { Authorization: 'Bearer one' } }, sharedClient('one'));
+    const second = await resolve({ headers: { Authorization: 'Bearer two' } }, sharedClient('two'));
+
+    expect(first.principal).toBe('desktop-app');
+    expect(second.principal).toBe('desktop-app');
+    expect(callerKey(first)).not.toBe(callerKey(second));
+  });
+
+  it('keeps principals with the same credentials apart', async () => {
+    const headers = { Authorization: 'Bearer shared' };
+    const first = await resolve({ headers, principal: 'alice' });
+    const second = await resolve({ headers, principal: 'bob' });
+
+    expect(callerKey(first)).not.toBe(callerKey(second));
+  });
+
+  it('cannot be forged through the principal', async () => {
+    const headers = { Authorization: 'Bearer t' };
+    const honest = await resolve({ headers, principal: 'alice' });
+    const forged = await resolve({ headers, principal: `alice","${honest.fingerprint}` });
+
+    expect(callerKey(forged)).not.toBe(callerKey(honest));
   });
 });
 

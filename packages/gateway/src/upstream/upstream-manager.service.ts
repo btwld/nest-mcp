@@ -85,8 +85,11 @@ export class UpstreamManagerService implements OnModuleDestroy {
   private readonly upstreams = new Map<string, ManagedUpstream>();
   private readonly samplingForwarders = new Map<string, SamplingForwarder>();
   private readonly elicitForwarders = new Map<string, ElicitationForwarder>();
-  /** Forwarders bound to one per-caller connection for the duration of a call. */
-  private readonly callerForwarders = new WeakMap<Client, UpstreamCallForwarders>();
+  /**
+   * Forwarders bound to one per-caller connection, one entry per call running
+   * on it (oldest first).
+   */
+  private readonly callerForwarders = new WeakMap<Client, UpstreamCallForwarders[]>();
   /** Per-caller connections of the upstreams that configure `callerCredentials`. */
   private readonly callerPool = new UpstreamClientPool({
     connect: (caller) => this.connectCallerClient(caller),
@@ -310,7 +313,7 @@ export class UpstreamManagerService implements OnModuleDestroy {
     client.setRequestHandler(CreateMessageRequestSchema, async (req) => {
       const forwarder =
         scope === 'caller'
-          ? this.callerForwarders.get(client)?.createMessage
+          ? this.callerForwarder(client, 'createMessage')
           : this.samplingForwarders.get(upstreamName);
       if (!forwarder) {
         throw new Error(
@@ -334,7 +337,7 @@ export class UpstreamManagerService implements OnModuleDestroy {
     client.setRequestHandler(ElicitRequestSchema, async (req) => {
       const forwarder =
         scope === 'caller'
-          ? this.callerForwarders.get(client)?.elicit
+          ? this.callerForwarder(client, 'elicit')
           : this.elicitForwarders.get(upstreamName);
       if (!forwarder) {
         throw new Error(
@@ -472,14 +475,14 @@ export class UpstreamManagerService implements OnModuleDestroy {
   /**
    * Check out the pooled connection that carries a caller's credentials,
    * opening it when the caller has none yet. Release the lease when the call
-   * is done. Rejects when the connection cannot be opened or the upstream's
-   * pool is full with every connection in use.
+   * is done. Rejects when the connection cannot be opened or the upstream
+   * already has `callerPool.maxSize` connections with every one in use.
    */
   acquireCallerClient(caller: ResolvedUpstreamCaller): Promise<UpstreamClientLease> {
     return this.callerPool.acquire(caller);
   }
 
-  /** Number of per-caller connections currently pooled for an upstream. */
+  /** Number of per-caller connections currently open to an upstream. */
   getCallerConnectionCount(name: string): number {
     return this.callerPool.size(name);
   }
@@ -488,12 +491,36 @@ export class UpstreamManagerService implements OnModuleDestroy {
    * Route the sampling and elicitation requests an upstream sends on a
    * per-caller connection to the downstream caller, for the duration of one
    * call. Returns the function that stops the forwarding.
+   *
+   * A connection belongs to one principal, so every binding on it is for the
+   * same caller. When that caller has several calls running at once (from
+   * different downstream sessions, for example), a request is forwarded
+   * through the most recently started call that can take it: the protocol
+   * does not say which call an upstream request belongs to.
    */
   bindCallerForwarders(client: Client, forwarders: UpstreamCallForwarders): () => void {
-    this.callerForwarders.set(client, forwarders);
+    const bound = this.callerForwarders.get(client) ?? [];
+    bound.push(forwarders);
+    this.callerForwarders.set(client, bound);
     return () => {
-      if (this.callerForwarders.get(client) === forwarders) this.callerForwarders.delete(client);
+      const index = bound.indexOf(forwarders);
+      if (index !== -1) bound.splice(index, 1);
+      if (bound.length === 0 && this.callerForwarders.get(client) === bound) {
+        this.callerForwarders.delete(client);
+      }
     };
+  }
+
+  private callerForwarder<K extends keyof UpstreamCallForwarders>(
+    client: Client,
+    kind: K,
+  ): UpstreamCallForwarders[K] {
+    const bound = this.callerForwarders.get(client) ?? [];
+    for (let index = bound.length - 1; index >= 0; index--) {
+      const forwarder = bound[index][kind];
+      if (forwarder) return forwarder;
+    }
+    return undefined;
   }
 
   private async connectCallerClient(caller: ResolvedUpstreamCaller): Promise<Client> {
