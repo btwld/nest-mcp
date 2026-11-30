@@ -1,5 +1,13 @@
 # @nest-mcp/example-browser-mcp
 
+## 0.1.21
+
+### Patch Changes
+
+- Updated dependencies [07c5476]
+  - @nest-mcp/server@1.1.2
+  - @nest-mcp/common@1.1.2
+
 ## 0.1.20
 
 ### Patch Changes

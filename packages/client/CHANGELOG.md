@@ -1,5 +1,13 @@
 # @nest-mcp/client
 
+## 1.0.3
+
+### Patch Changes
+
+- 07c5476: Install commands in the README pin a `1` version range (`@nest-mcp/server@1`). The `latest` dist-tag on npm now resolves to the 2.x line; 1.x releases are published under the `latest-1` dist-tag.
+- Updated dependencies [07c5476]
+  - @nest-mcp/common@1.1.2
+
 ## 1.0.2
 
 ### Patch Changes
