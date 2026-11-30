@@ -603,17 +603,19 @@ export function isBlockedDocumentAddress(address: string): boolean {
 
 function isBlockedIpv4(address: string): boolean {
 	const octets = address.split(".").map(Number);
-	const [a = 0, b = 0] = octets;
+	const [a = 0, b = 0, c = 0] = octets;
 	if (a === 0 || a === 10 || a === 127) return true;
 	if (a === 100 && b >= 64 && b <= 127) return true; // 100.64/10 CGNAT
 	if (a === 169 && b === 254) return true; // link-local incl. 169.254.169.254
 	if (a === 172 && b >= 16 && b <= 31) return true;
-	if (a === 192 && b === 0) return true; // 192.0.0/24 + 192.0.2/24 doc
-	if (a === 192 && b === 88) return true; // 6to4 relay anycast
+	// The next special-purpose blocks are /24s: match the third octet so the
+	// rest of each /16, which is ordinary public space, stays reachable.
+	if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0/24 + 192.0.2/24 doc
+	if (a === 192 && b === 88 && c === 99) return true; // 192.88.99/24 6to4 relay anycast
 	if (a === 192 && b === 168) return true;
 	if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
-	if (a === 198 && b === 51) return true; // 198.51.100/24 doc
-	if (a === 203 && b === 0) return true; // 203.0.113/24 doc
+	if (a === 198 && b === 51 && c === 100) return true; // 198.51.100/24 doc
+	if (a === 203 && b === 0 && c === 113) return true; // 203.0.113/24 doc
 	if (a >= 224) return true; // multicast + reserved + broadcast
 	return false;
 }

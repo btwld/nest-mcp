@@ -140,6 +140,38 @@ describe("blocked address ranges", () => {
 		},
 	);
 
+	// Each excluded block is a /24; its neighbours in the same /16 are public.
+	it.each([
+		"192.0.1.1",
+		"192.0.3.1",
+		"192.0.78.24",
+		"192.88.98.1",
+		"192.88.100.1",
+		"198.51.99.255",
+		"198.51.101.1",
+		"203.0.112.255",
+		"203.0.114.1",
+		"::ffff:192.0.78.24",
+	])("allows %s outside a special-purpose /24", (address) => {
+		expect(isBlockedDocumentAddress(address)).toBe(false);
+	});
+
+	it.each([
+		"192.0.0.0",
+		"192.0.0.255",
+		"192.0.2.0",
+		"192.0.2.255",
+		"192.88.99.0",
+		"192.88.99.255",
+		"198.51.100.0",
+		"198.51.100.255",
+		"203.0.113.0",
+		"203.0.113.255",
+		"::ffff:203.0.113.9",
+	])("blocks the edge %s of a special-purpose /24", (address) => {
+		expect(isBlockedDocumentAddress(address)).toBe(true);
+	});
+
 	it("refuses non-IP inputs rather than guessing", () => {
 		expect(isBlockedDocumentAddress("example.com")).toBe(true);
 	});
