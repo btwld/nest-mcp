@@ -1,5 +1,9 @@
 # Contributing
 
+This branch carries the 2.x line. The 1.x line, built on the v1 MCP TypeScript SDK, is maintained
+on the [`v1`](https://github.com/btwld/nest-mcp/tree/v1) branch with its own tooling and release
+workflow; send 1.x fixes there.
+
 Nest MCP is an ESM-only pnpm workspace targeting Node.js `>=22.13.0`, stable NestJS 12, TypeScript 7, and the official MCP TypeScript SDK v2.
 
 ## Set up the workspace
@@ -80,17 +84,22 @@ The packages currently release as a fixed alpha group. Choose the smallest semve
 
 ## Releasing
 
-Changesets on `main` create or update the release pull request. Merging it publishes through npm
-Trusted Publishing (OIDC, with provenance), tags every package, and creates GitHub releases. The
+Changesets on `main` make the release workflow push the version bump to `changeset-release/main`.
+GitHub Actions may not open pull requests in this repository, so the run then fails on purpose
+and its summary links to the pull request to open by hand; its checks run once a maintainer opens
+it. Merging it publishes through npm Trusted Publishing (OIDC, with provenance), tags every
+package, and creates GitHub releases. The
 guarded publisher refuses to run outside GitHub Actions on `main`, from a dirty worktree, with a
 version set outside the Changesets fixed group, or with a prerelease identifier that disagrees with
 `.changeset/pre.json`.
 
 ### One-time npm bootstrap
 
-npm only lets maintainers configure a trusted publisher after a package exists. Bootstrap the first
-prerelease interactively from a clean, fully verified checkout. Publish in dependency order and
-always use the alpha dist-tag:
+npm only lets maintainers configure a trusted publisher after a package exists. `@nest-mcp/client`,
+`@nest-mcp/server`, and `@nest-mcp/gateway` already exist from the 1.x line and keep their
+publishers; the other seven names are new. Bootstrap the first prerelease interactively from a
+clean, fully verified checkout so all ten packages appear at the same version. Publish in
+dependency order and always use the alpha dist-tag, which leaves `latest` on 1.x:
 
 ```sh
 pnpm run verify
@@ -101,14 +110,15 @@ done
 
 Use pnpm here because it rewrites internal `workspace:^` ranges in the published manifests. Complete
 npm's browser or two-factor flow locally; never add an npm token to this repository. Then bind each
-package to the routine release workflow:
+package to the routine release workflow. A package that already has this publisher reports it and
+is left as it is. Do not pass an environment: the workflow job declares none, and the 1.x release
+workflow on `v1` shares the same publishers:
 
 ```sh
 for PKG in @nest-mcp/core @nest-mcp/client @nest-mcp/manager @nest-mcp/conformance @nest-mcp/server @nest-mcp/apps @nest-mcp/auth @nest-mcp/observability @nest-mcp/gateway @nest-mcp/nestjs; do
   npm trust github "$PKG" \
     --file release.yml \
     --repository btwld/nest-mcp \
-    --environment release \
     --allow-publish \
     --yes
 done

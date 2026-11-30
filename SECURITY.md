@@ -4,7 +4,12 @@ Nest MCP sits between agents and executable capabilities. Treat its configuratio
 
 ## Supported versions
 
-During the alpha, only the latest `2.0.0-alpha.*` release receives security fixes. Older alpha builds and source snapshots are unsupported. This policy will be revised before a stable release.
+| Line | Branch | Security fixes                      |
+| ---- | ------ | ----------------------------------- |
+| 1.x  | `v1`   | Latest 1.x release                  |
+| 2.x  | `main` | Latest `2.0.0-alpha.*` release only |
+
+Older alpha builds and source snapshots are unsupported. The 2.x row will be revised before a stable 2.0 release.
 
 ## Report a vulnerability
 

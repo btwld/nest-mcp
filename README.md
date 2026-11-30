@@ -4,6 +4,11 @@ Nest MCP is an alpha-stage Model Context Protocol runtime for NestJS application
 
 The primary use case is an artifact or agent runtime that needs to expose trusted application capabilities and consume many MCP servers through one controlled NestJS layer. The runtime is intended to make authentication, authorization, routing, lifecycle ownership, and telemetry explicit rather than hiding them behind a global SDK singleton.
 
+> [!NOTE]
+> Looking for the stable 1.x line, built on the v1 MCP TypeScript SDK for NestJS 10, 11, and 12? It
+> is maintained on the [`v1`](https://github.com/btwld/nest-mcp/tree/v1) branch and is what the
+> `latest` dist-tag on npm resolves to. The 2.x packages described here publish under `alpha`.
+
 > [!WARNING]
 > This repository currently targets stable NestJS `12.0.1`, TypeScript `7.0.2`, MCP SDK `2.4.0`, and Node.js `>=22.13.0`. Every 2.x package is still an alpha prerelease, so expect breaking changes while these packages evolve.
 
