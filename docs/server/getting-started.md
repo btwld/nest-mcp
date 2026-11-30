@@ -5,7 +5,7 @@ This guide walks through creating a minimal MCP server that exposes a tool and a
 ## 1. Install dependencies
 
 ```bash
-npm install @nest-mcp/server @nest-mcp/common \
+npm install @nest-mcp/server@1 @nest-mcp/common@1 \
   @modelcontextprotocol/sdk @nestjs/common @nestjs/core \
   @nestjs/platform-express reflect-metadata rxjs zod
 ```

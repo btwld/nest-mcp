@@ -5,7 +5,7 @@ Build [Model Context Protocol](https://modelcontextprotocol.io) servers with Nes
 ## Installation
 
 ```bash
-npm install @nest-mcp/server @nest-mcp/common
+npm install @nest-mcp/server@1 @nest-mcp/common@1
 # peer dependencies
 npm install @modelcontextprotocol/sdk @nestjs/common @nestjs/core reflect-metadata rxjs zod
 ```
@@ -13,7 +13,7 @@ npm install @modelcontextprotocol/sdk @nestjs/common @nestjs/core reflect-metada
 Or with pnpm:
 
 ```bash
-pnpm add @nest-mcp/server @nest-mcp/common
+pnpm add @nest-mcp/server@1 @nest-mcp/common@1
 pnpm add @modelcontextprotocol/sdk @nestjs/common @nestjs/core reflect-metadata rxjs zod
 ```
 

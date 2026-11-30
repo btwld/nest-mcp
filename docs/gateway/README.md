@@ -17,7 +17,7 @@ The gateway package lets you aggregate multiple upstream MCP servers behind a si
 ## Installation
 
 ```bash
-npm install @nest-mcp/gateway @nest-mcp/server @nest-mcp/client @nest-mcp/common
+npm install @nest-mcp/gateway@1 @nest-mcp/server@1 @nest-mcp/client@1 @nest-mcp/common@1
 ```
 
 Peer dependencies:

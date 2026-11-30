@@ -6,9 +6,9 @@
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [`@nest-mcp/server`](./server/README.md) | `npm install @nest-mcp/server` | Build MCP servers with NestJS decorators, auth, resilience, and multi-transport support |
-| [`@nest-mcp/client`](./client/README.md) | `npm install @nest-mcp/client` | Connect to and consume MCP servers with typed injection, notifications, and health checks |
-| [`@nest-mcp/gateway`](./gateway/README.md) | `npm install @nest-mcp/gateway` | Aggregate multiple upstream servers behind one unified MCP endpoint |
+| [`@nest-mcp/server`](./server/README.md) | `npm install @nest-mcp/server@1` | Build MCP servers with NestJS decorators, auth, resilience, and multi-transport support |
+| [`@nest-mcp/client`](./client/README.md) | `npm install @nest-mcp/client@1` | Connect to and consume MCP servers with typed injection, notifications, and health checks |
+| [`@nest-mcp/gateway`](./gateway/README.md) | `npm install @nest-mcp/gateway@1` | Aggregate multiple upstream servers behind one unified MCP endpoint |
 
 A shared `@nest-mcp/common` package provides types and utilities used across all packages.
 
@@ -42,13 +42,13 @@ A shared `@nest-mcp/common` package provides types and utilities used across all
 
 ```bash
 # Server only
-npm install @nest-mcp/server @nest-mcp/common @modelcontextprotocol/sdk
+npm install @nest-mcp/server@1 @nest-mcp/common@1 @modelcontextprotocol/sdk
 
 # Client only
-npm install @nest-mcp/client @modelcontextprotocol/sdk
+npm install @nest-mcp/client@1 @modelcontextprotocol/sdk
 
 # Gateway (includes server + client)
-npm install @nest-mcp/gateway @nest-mcp/server @nest-mcp/client @nest-mcp/common @modelcontextprotocol/sdk
+npm install @nest-mcp/gateway@1 @nest-mcp/server@1 @nest-mcp/client@1 @nest-mcp/common@1 @modelcontextprotocol/sdk
 ```
 
 Peer dependencies (required for all packages):
