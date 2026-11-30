@@ -415,6 +415,7 @@ describe('McpGatewayModule bootstrap and upstream sync', () => {
     };
     upstreamManager = {
       connectAll: vi.fn().mockResolvedValue(undefined),
+      getConfig: vi.fn().mockReturnValue(undefined),
       onUpstreamChange: vi.fn((listener: (event: unknown) => void) => {
         changeListener = listener;
         return unsubscribe;
@@ -849,6 +850,277 @@ describe('McpGatewayModule bootstrap and upstream sync', () => {
 
       release();
       await vi.waitFor(() => expect(order).toEqual(['first', 'second']));
+    });
+  });
+
+  describe('per-caller credentials', () => {
+    const user = { id: 'alice', scopes: ['crm:read'] };
+    const authInfo = { token: 'downstream-token', clientId: 'app', scopes: ['crm:read'] };
+    const request = { headers: { 'x-tenant': '7' } };
+    const caller = { user, authInfo, sessionId: 's', request };
+    const callerContext = () => ctx({ user, authInfo, request });
+
+    /** Only the upstream named "up" resolves per-caller credentials. */
+    const enableFor = (...names: string[]) => {
+      upstreamManager.getConfig.mockImplementation((name: string) =>
+        names.includes(name) ? { name, callerCredentials: vi.fn() } : { name },
+      );
+    };
+
+    const moduleWith = (requestContext: unknown) =>
+      new McpGatewayModule(
+        { server: { name: 'gw', version: '1' }, upstreams: [] } as never,
+        gatewayService as never,
+        upstreamManager as never,
+        { startAll: vi.fn() } as never,
+        { configure: vi.fn() } as never,
+        { configure: vi.fn() } as never,
+        { configure: vi.fn() } as never,
+        new McpToolBuilder(registry),
+        new McpResourceBuilder(registry),
+        new McpPromptBuilder(registry),
+        resourceAggregator as never,
+        promptAggregator as never,
+        templateAggregator as never,
+        registry,
+        {} as never,
+        toolAggregator as never,
+        requestContext as never,
+      );
+
+    it('passes the caller of a tool call to the gateway service', async () => {
+      enableFor('up');
+      gatewayService.listTools.mockResolvedValue([tool('up_a')]);
+      gatewayService.callTool.mockResolvedValue({ content: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getTool('up_a');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName]({ x: 1 }, context);
+
+      expect(upstreamManager.getConfig).toHaveBeenCalledWith('up');
+      expect(gatewayService.callTool).toHaveBeenCalledWith(
+        'up_a',
+        { x: 1 },
+        undefined,
+        (context as { signal: AbortSignal }).signal,
+        undefined,
+        undefined,
+        { onProgress: (context as { reportProgress: unknown }).reportProgress, caller },
+      );
+    });
+
+    it('passes the caller of a tool call that reports no progress', async () => {
+      enableFor('up');
+      gatewayService.listTools.mockResolvedValue([tool('up_a')]);
+      gatewayService.callTool.mockResolvedValue({ content: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getTool('up_a');
+      await registered?.instance?.[registered.methodName](
+        {},
+        ctx({ user, authInfo, request, reportProgress: undefined }),
+      );
+
+      expect(gatewayService.callTool.mock.calls[0][6]).toEqual({ caller });
+    });
+
+    it('passes no caller for a tool of an upstream without a resolver', async () => {
+      enableFor('other');
+      gatewayService.listTools.mockResolvedValue([tool('up_a')]);
+      gatewayService.callTool.mockResolvedValue({ content: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getTool('up_a');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName]({}, context);
+
+      expect(gatewayService.callTool.mock.calls[0][6]).toEqual({
+        onProgress: (context as { reportProgress: unknown }).reportProgress,
+      });
+    });
+
+    it('passes the caller of a prompt get', async () => {
+      enableFor('up');
+      gatewayService.listPrompts.mockResolvedValue([
+        { name: 'up_p', upstreamName: 'up', originalName: 'p' },
+      ]);
+      gatewayService.getPrompt.mockResolvedValue({ messages: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getPrompt('up_p');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName]({}, context);
+
+      expect(gatewayService.getPrompt).toHaveBeenCalledWith(
+        'up_p',
+        {},
+        (context as { signal: AbortSignal }).signal,
+        { caller },
+      );
+    });
+
+    it('passes the caller of a resource read', async () => {
+      enableFor('up');
+      gatewayService.listResources.mockResolvedValue([
+        { uri: 'up://file:///a', name: 'a', upstreamName: 'up', originalUri: 'file:///a' },
+      ]);
+      gatewayService.readResource.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResource('up://file:///a');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName](new URL('up://file:///a'), context);
+
+      expect(gatewayService.readResource).toHaveBeenCalledWith(
+        'up://file:///a',
+        (context as { signal: AbortSignal }).signal,
+        { caller },
+      );
+    });
+
+    it('passes no caller for a resource of an upstream without a resolver', async () => {
+      gatewayService.listResources.mockResolvedValue([
+        { uri: 'up://file:///a', name: 'a', upstreamName: 'up', originalUri: 'file:///a' },
+      ]);
+      gatewayService.readResource.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResource('up://file:///a');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName](new URL('up://file:///a'), context);
+
+      expect(gatewayService.readResource).toHaveBeenCalledWith(
+        'up://file:///a',
+        (context as { signal: AbortSignal }).signal,
+      );
+    });
+
+    it('passes the caller of a resource template read', async () => {
+      enableFor('up');
+      gatewayService.listResourceTemplates.mockResolvedValue([
+        {
+          uriTemplate: 'up://notes/{id}',
+          name: 'note',
+          upstreamName: 'up',
+          originalUriTemplate: 'notes/{id}',
+        },
+      ]);
+      gatewayService.readResourceTemplate.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResourceTemplate('up://notes/{id}');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName](
+        new URL('up://notes/7'),
+        { id: '7' },
+        context,
+      );
+
+      expect(gatewayService.readResourceTemplate).toHaveBeenCalledWith(
+        'up://notes/7',
+        (context as { signal: AbortSignal }).signal,
+        { caller },
+      );
+    });
+
+    it('passes the caller of a resource template read whose URI parsing rewrote', async () => {
+      enableFor('up');
+      gatewayService.listResourceTemplates.mockResolvedValue([
+        {
+          uriTemplate: 'up://notes://{id}',
+          name: 'note',
+          upstreamName: 'up',
+          originalUriTemplate: 'notes://{id}',
+        },
+      ]);
+      gatewayService.readResourceTemplate.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResourceTemplate('up://notes://{id}');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName](
+        new URL('up://notes://7'),
+        { id: '7' },
+        context,
+      );
+
+      expect(gatewayService.readResourceTemplate).toHaveBeenCalledWith(
+        'up://notes://7',
+        (context as { signal: AbortSignal }).signal,
+        { caller },
+      );
+    });
+
+    it('passes the caller of a completion, taken from the request context', async () => {
+      enableFor('up');
+      const requestContext = { getContext: vi.fn().mockReturnValue(callerContext()) };
+      const withContext = moduleWith(requestContext);
+      gatewayService.getCachedPrompts.mockReturnValue([
+        { name: 'up_p', upstreamName: 'up', originalName: 'p' },
+      ]);
+      gatewayService.getCachedResourceTemplates.mockReturnValue([
+        {
+          uriTemplate: 'up://notes/{id}',
+          name: 'note',
+          upstreamName: 'up',
+          originalUriTemplate: 'notes/{id}',
+        },
+      ]);
+      await withContext.onApplicationBootstrap();
+
+      await registry
+        .getCompletionHandler('ref/prompt', 'up_p')
+        ?.instance?.complete('lang', 'e', { arguments: { text: 'hi' } });
+      await registry
+        .getCompletionHandler('ref/resource', 'up://notes/{id}')
+        ?.instance?.complete('id', '', undefined);
+
+      expect(gatewayService.complete).toHaveBeenNthCalledWith(
+        1,
+        { type: 'ref/prompt', name: 'up_p' },
+        { name: 'lang', value: 'e' },
+        { arguments: { text: 'hi' } },
+        { caller },
+      );
+      expect(gatewayService.complete).toHaveBeenNthCalledWith(
+        2,
+        { type: 'ref/resource', uri: 'up://notes/{id}' },
+        { name: 'id', value: '' },
+        undefined,
+        { caller },
+      );
+    });
+
+    it('passes an anonymous caller for a completion outside a request context', async () => {
+      enableFor('up');
+      gatewayService.getCachedPrompts.mockReturnValue([
+        { name: 'up_p', upstreamName: 'up', originalName: 'p' },
+      ]);
+      await mod.onApplicationBootstrap();
+
+      await registry.getCompletionHandler('ref/prompt', 'up_p')?.instance?.complete('lang', 'e');
+
+      expect(gatewayService.complete.mock.calls[0][3]).toEqual({
+        caller: { user: undefined, authInfo: undefined, sessionId: undefined, request: undefined },
+      });
+    });
+
+    it('passes no caller for a completion of an upstream without a resolver', async () => {
+      const requestContext = { getContext: vi.fn().mockReturnValue(callerContext()) };
+      const withContext = moduleWith(requestContext);
+      gatewayService.getCachedPrompts.mockReturnValue([
+        { name: 'up_p', upstreamName: 'up', originalName: 'p' },
+      ]);
+      await withContext.onApplicationBootstrap();
+
+      await registry.getCompletionHandler('ref/prompt', 'up_p')?.instance?.complete('lang', 'e');
+
+      expect(gatewayService.complete).toHaveBeenCalledWith(
+        { type: 'ref/prompt', name: 'up_p' },
+        { name: 'lang', value: 'e' },
+        undefined,
+      );
     });
   });
 });

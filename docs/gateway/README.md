@@ -5,6 +5,7 @@ The gateway package lets you aggregate multiple upstream MCP servers behind a si
 ## Features
 
 - **Upstream aggregation** -- connect to multiple MCP servers via Streamable HTTP, SSE, or STDIO
+- **Upstream authentication** -- static credentials for the gateway itself, and per-caller credentials with a bounded connection pool so each downstream user reaches upstreams as themselves
 - **Prefix-based routing** -- tools and prompts are namespaced by upstream (e.g. `weather_forecast`)
 - **Policy engine** -- allow, deny, or require approval for tool calls based on glob patterns and RBAC/ABAC context
 - **Response caching** -- optional TTL-based caching with per-tool rules and max-size eviction
