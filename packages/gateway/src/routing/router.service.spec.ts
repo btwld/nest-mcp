@@ -146,6 +146,31 @@ describe('RouterService', () => {
       );
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('"api_v2"'));
     });
+
+    it('warns when a prefix cannot be the scheme of a resource URI', () => {
+      const warn = vi.spyOn(
+        (service as unknown as { logger: { warn: (m: string) => void } }).logger,
+        'warn',
+      );
+      service.configure(
+        [
+          { name: 'crm', url: 'http://localhost', transport: 'sse' },
+          // Unprefixed: resource URIs stay as the upstream lists them.
+          { name: 'plain', url: 'http://localhost', transport: 'sse', toolPrefix: '' },
+          { name: 'git.hub', url: 'http://localhost', transport: 'sse', toolPrefix: 'gh-v2+x' },
+          { name: 'office', url: 'http://localhost', transport: 'sse', toolPrefix: 'back_office' },
+          { name: 'two', url: 'http://localhost', transport: 'sse', toolPrefix: '2fa' },
+        ],
+        routing,
+      );
+
+      const warned = warn.mock.calls.map(([message]) => message);
+      expect(warned).toEqual([
+        expect.stringContaining('Tool prefix "back_office" (upstream "office") is not a valid URI'),
+        expect.stringContaining('Tool prefix "2fa" (upstream "two") is not a valid URI'),
+      ]);
+      expect(warned[0]).toContain('"back_office://"');
+    });
   });
 
   describe('duplicate prefixes', () => {

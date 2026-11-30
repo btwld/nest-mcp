@@ -46,6 +46,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
+    "test:e2e": "vitest run -c vitest.e2e.config.ts",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "biome check src/",
@@ -67,10 +68,14 @@
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.0",
     "@nestjs/testing": "^11.0.0",
+    "@swc/core": "^1.15.43",
     "reflect-metadata": "^0.2.0",
     "rxjs": "^7.8.0",
     "typescript": "^5.7.0",
-    "vitest": "^2.1.0"
+    "unplugin-swc": "^1.5.9",
+    "vitest": "^2.1.0",
+    "zod": "^4.0.0"
   }
 }

@@ -32,6 +32,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm --filter @nest-mcp/server test:e2e
+      - run: pnpm --filter @nest-mcp/gateway test:e2e
       - run: pnpm build
 
   nest-12-compat:

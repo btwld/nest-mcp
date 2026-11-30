@@ -121,6 +121,22 @@ function flattenTemplateVariables(
   );
 }
 
+/**
+ * Resource handlers receive the requested URI as a `URL`. A URI that is not a
+ * valid URL cannot be handed over, so the read is refused.
+ */
+function toHandlerUrl(uri: string): URL {
+  try {
+    return new URL(uri);
+  } catch {
+    throw new McpError(
+      `Resource "${uri}" cannot be read: its URI is not a valid URL`,
+      JSON_RPC_INVALID_PARAMS,
+      { uri },
+    );
+  }
+}
+
 @Injectable()
 export class McpExecutorService {
   private readonly logger = new Logger(McpExecutorService.name);
@@ -510,7 +526,7 @@ export class McpExecutorService {
           'resource',
           resource,
           { kind: 'resource', name: uri },
-          [new URL(uri), ctx],
+          [toHandlerUrl(uri), ctx],
           ctx,
         );
         return this.normalizeResourceResult(result, uri, resource.mimeType);
@@ -532,7 +548,7 @@ export class McpExecutorService {
             'resource-template',
             template,
             { kind: 'resource', name: uri },
-            [new URL(uri), match.params, ctx],
+            [toHandlerUrl(uri), match.params, ctx],
             ctx,
           );
           return this.normalizeResourceResult(result, uri, template.mimeType);

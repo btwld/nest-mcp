@@ -93,6 +93,8 @@ export class MyService {
 
 Resources use a URI-based prefix scheme instead of underscore separation. When a resource from an upstream with prefix `weather` has URI `file:///data.json`, the gateway exposes it as `weather://file:///data.json`. The same applies to resource templates.
 
+A client reads a resource with the gateway URI exactly as it is listed. The gateway also accepts the form a URL parser gives that URI: parsing `weather://file:///data.json` yields `weather://file///data.json` (the empty port after `file` is dropped), and some clients send that form. Both reach the upstream resource `file:///data.json`. A URI under a resource template works the same way: with the upstream template `notes://{id}` listed as `weather://notes://{id}`, both `weather://notes://42` and `weather://notes//42` read `notes://42` from the upstream.
+
 `resources/read` results use the gateway URI as well: the `uri` of each returned content item is rewritten into the gateway's URI space (`weather://file:///data.json`), so clients can match contents to the URI they requested.
 
 Read failures are returned as JSON-RPC errors, not as text content:
@@ -102,6 +104,19 @@ Read failures are returned as JSON-RPC errors, not as text content:
 | URI not known to the gateway, or the upstream reports it as not found (`-32002`) | `-32002`, with `data.uri` set to the gateway URI |
 | Upstream rejects the request as invalid (`-32602`) | `-32602` |
 | Upstream disconnected, unhealthy, timed out or failed | `-32603`, with a message naming the upstream |
+
+### Gateway URIs that are not valid URLs
+
+The prefix is the scheme of every gateway URI, and the result has to be a valid URL for the resource to be readable. Two shapes are not:
+
+- A prefix that is not a valid URI scheme: a scheme is a letter followed by letters, digits, `+`, `-` or `.`, so `back_office://file:///data.json` is not a URL. The gateway logs a warning at startup for each such prefix. Underscores are fine for tools and prompts; use a prefix like `back-office` when the upstream also exposes resources.
+- An upstream URI with no `//` after its scheme whose next part is not a number, such as `urn:isbn:9780131103627`: in `catalog://urn:isbn:9780131103627` the text after `urn:` is read as a port.
+
+These resources and templates are still listed, but `resources/read` fails with `-32602` and a message saying the URI is not a valid URL.
+
+### Resource template expressions
+
+The gateway maps a URI under a template back to the upstream by its variables, and it reads simple expressions (`{id}`) only. A URI under an upstream template that uses another expression form, such as `{+path}`, is listed but answers "not found", and the values of form-style query expressions (`{?page}`) are not forwarded to the upstream.
 
 ## How prompts are prefixed
 

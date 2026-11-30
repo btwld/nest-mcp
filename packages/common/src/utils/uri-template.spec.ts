@@ -154,6 +154,20 @@ describe('RFC 6570 query expansion ({?param})', () => {
     expect(result).toEqual({ params: { q: 'hello world' } });
   });
 
+  it('matches literal template text as written, not as a regular expression', () => {
+    expect(matchUriTemplate('reports://{year}.csv', 'reports://2024.csv')).toEqual({
+      params: { year: '2024' },
+    });
+    expect(matchUriTemplate('reports://{year}.csv', 'reports://2024Xcsv')).toBeNull();
+    expect(matchUriTemplate('gh-v2+x://notes://{id}', 'gh-v2+x://notes://42')).toEqual({
+      params: { id: '42' },
+    });
+    expect(matchUriTemplate('docs://(v2)/{id}', 'docs://(v2)/intro')).toEqual({
+      params: { id: 'intro' },
+    });
+    expect(matchUriTemplate('wiki://a|b/{id}', 'wiki://a/x')).toBeNull();
+  });
+
   it('expandUriTemplate strips {?...} blocks (path-only expansion)', () => {
     const result = expandUriTemplate('users/{id}{?expand}', { id: '42' });
     expect(result).toBe('users/42');

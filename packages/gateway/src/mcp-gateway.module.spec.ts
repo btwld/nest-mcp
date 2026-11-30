@@ -585,6 +585,62 @@ describe('McpGatewayModule bootstrap and upstream sync', () => {
     });
   });
 
+  describe('resource templates', () => {
+    const template = {
+      uriTemplate: 'crm://notes://{id}',
+      name: 'note',
+      upstreamName: 'crm',
+      originalUriTemplate: 'notes://{id}',
+    };
+
+    it('rebuilds the gateway URI from the variables when parsing rewrote it', async () => {
+      gatewayService.listResourceTemplates.mockResolvedValue([template]);
+      gatewayService.readResourceTemplate.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResourceTemplate('crm://notes://{id}');
+      const context = ctx();
+      // The URL a handler receives is parsed, which turns `crm://notes://…`
+      // into `crm://notes//…`: a form the gateway does not list.
+      await registered?.instance?.[registered.methodName](
+        new URL('crm://notes://release%20plan'),
+        { id: 'release plan' },
+        context,
+      );
+
+      expect(gatewayService.readResourceTemplate).toHaveBeenCalledWith(
+        'crm://notes://release%20plan',
+        (context as { signal: AbortSignal }).signal,
+      );
+    });
+
+    it('reads the requested URI itself while it still matches the template', async () => {
+      gatewayService.listResourceTemplates.mockResolvedValue([
+        {
+          uriTemplate: 'crm://accounts/{id}{?fields}',
+          name: 'account',
+          upstreamName: 'crm',
+          originalUriTemplate: 'accounts/{id}{?fields}',
+        },
+      ]);
+      gatewayService.readResourceTemplate.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResourceTemplate('crm://accounts/{id}{?fields}');
+      const context = ctx();
+      await registered?.instance?.[registered.methodName](
+        new URL('crm://accounts/a,b?fields=name'),
+        { id: 'a,b', fields: 'name' },
+        context,
+      );
+
+      expect(gatewayService.readResourceTemplate).toHaveBeenCalledWith(
+        'crm://accounts/a,b?fields=name',
+        (context as { signal: AbortSignal }).signal,
+      );
+    });
+  });
+
   describe('completions', () => {
     it('forwards the completion context to the gateway service', async () => {
       const prompt = { name: 'up_p', upstreamName: 'up', originalName: 'p' };

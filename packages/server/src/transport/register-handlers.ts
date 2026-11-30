@@ -11,10 +11,12 @@ import {
   ListResourcesRequestSchema,
   ListTasksRequestSchema,
   ListToolsRequestSchema,
+  ReadResourceRequestSchema,
   McpError as SdkMcpError,
   SubscribeRequestSchema,
   UnsubscribeRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
   ElicitRequest,
   ElicitResult,
@@ -37,6 +39,7 @@ import type {
 import { buildCreateMessage, buildListRoots } from '../execution/context.factory';
 import type { ExecutionPipelineService } from '../execution/pipeline.service';
 import type { ResourceSubscriptionManager } from '../subscription/resource-subscription.manager';
+import { resolveResourceRead } from './resolve-resource-read';
 
 /**
  * Permissive schema that accepts any arguments. Used for dynamically-registered
@@ -176,6 +179,7 @@ export function registerHandlers(
     registerPromptOnServer(server, prompt, pipeline, ctx);
   }
   registerListHandlers(server, pipeline, registry, options, ctx);
+  registerReadResourceHandler(server, pipeline, registry, options, ctx);
   registerCompletionHandler(server, pipeline, registry, options, ctx);
   if (subscriptionManager) {
     registerSubscriptionHandlers(server, subscriptionManager, ctx);
@@ -488,6 +492,50 @@ function registerListHandlers(
       },
     );
   }
+}
+
+/** A request handler as the SDK's protocol layer stores it, keyed by method. */
+type StoredRequestHandler = (request: unknown, extra: unknown) => Promise<unknown>;
+
+/**
+ * Registers the `resources/read` handler on the low-level SDK Server, in front
+ * of the one the SDK installs.
+ *
+ * The SDK parses the requested URI and looks its normalized form up among the
+ * URIs exactly as they were registered. A resource whose URI a URL parser
+ * would rewrite (`a://b://c` becomes `a://b//c`) is therefore listed but never
+ * found, and so is every URI under a template with such text.
+ * {@link resolveResourceRead} resolves those too. A request it does not
+ * resolve goes to the SDK's handler, which serves resources registered on the
+ * SDK server directly (see `serverMutator`) and reports unknown URIs.
+ */
+function registerReadResourceHandler(
+  server: McpServer,
+  pipeline: ExecutionPipelineService,
+  registry: McpRegistryService,
+  options: McpModuleOptions,
+  ctx: McpExecutionContext,
+): void {
+  if (!declaredCapabilities(registry, options).resources) return;
+
+  const sdkHandler = (
+    server.server as unknown as { _requestHandlers?: Map<string, StoredRequestHandler> }
+  )._requestHandlers?.get('resources/read');
+
+  server.server.setRequestHandler(
+    ReadResourceRequestSchema,
+    async (request, extra: ListHandlerExtra & { signal: AbortSignal }) => {
+      const requested = request.params.uri;
+      const target = resolveResourceRead(registry, requested);
+      if (target) {
+        const requestCtx = withSignal(withRequestAuth(ctx, extra as RequestAuthExtra), extra);
+        const result = await pipeline.readResource(target.uri, requestCtx, target.match);
+        return result as ReadResourceResult;
+      }
+      if (sdkHandler) return (await sdkHandler(request, extra)) as ReadResourceResult;
+      throw new SdkMcpError(ErrorCode.InvalidParams, `Resource ${requested} not found`);
+    },
+  );
 }
 
 /**

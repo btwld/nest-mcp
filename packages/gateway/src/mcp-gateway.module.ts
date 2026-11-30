@@ -1,5 +1,10 @@
 import type { Root } from '@modelcontextprotocol/sdk/types.js';
-import { MCP_GATEWAY_OPTIONS, McpTransportType } from '@nest-mcp/common';
+import {
+  MCP_GATEWAY_OPTIONS,
+  McpTransportType,
+  expandUriTemplate,
+  matchUriTemplate,
+} from '@nest-mcp/common';
 import type {
   McpExecutionContext,
   McpModuleOptions,
@@ -380,11 +385,21 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
 
   private registerResourceTemplate(template: AggregatedResourceTemplate): void {
     const handlerWrapper = {
+      // `uri` is a parsed URL, and parsing rewrites the gateway's prefixed
+      // form (`crm://notes://42` becomes `crm://notes//42`). When the parsed
+      // form no longer matches the template, the gateway URI is rebuilt from
+      // the matched variables.
       [template.name]: async (
         uri: URL,
-        _params: Record<string, string>,
+        params: Record<string, string>,
         ctx: McpExecutionContext,
-      ) => this.gatewayService.readResourceTemplate(uri.href, ctx.signal),
+      ) =>
+        this.gatewayService.readResourceTemplate(
+          matchUriTemplate(template.uriTemplate, uri.href)
+            ? uri.href
+            : expandUriTemplate(template.uriTemplate, params),
+          ctx.signal,
+        ),
     };
 
     const registered: RegisteredResourceTemplate = {
