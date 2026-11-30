@@ -8,7 +8,9 @@
 
 > [!NOTE]
 > This branch is the **1.x** line, built on the v1 MCP TypeScript SDK. The 2.x line, built on the
-> v2 SDK, is developed on [`main`](https://github.com/btwld/nest-mcp/tree/main).
+> v2 SDK, is developed on [`main`](https://github.com/btwld/nest-mcp/tree/main) and is what the
+> `latest` dist-tag on npm resolves to. Install 1.x with a `1` version range, as the commands below
+> do.
 
 Build [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers, clients, and gateways using the NestJS ecosystem you already know: decorators, dependency injection, modules, and guards, without learning a new framework.
 
@@ -160,13 +162,13 @@ Build [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers, 
 
 ```bash
 # Server — expose tools/resources to AI clients
-npm install @nest-mcp/server @modelcontextprotocol/sdk zod@^4
+npm install @nest-mcp/server@1 @modelcontextprotocol/sdk zod@^4
 
 # Client — call tools on a remote MCP server
-npm install @nest-mcp/client @modelcontextprotocol/sdk zod@^4
+npm install @nest-mcp/client@1 @modelcontextprotocol/sdk zod@^4
 
 # Gateway — aggregate multiple servers into one
-npm install @nest-mcp/gateway @modelcontextprotocol/sdk zod@^4
+npm install @nest-mcp/gateway@1 @modelcontextprotocol/sdk zod@^4
 ```
 
 NestJS peer dependencies (if not already installed):

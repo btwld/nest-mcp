@@ -5,7 +5,7 @@ This guide walks through a minimal example: register the client module, connect 
 ## 1. Install dependencies
 
 ```bash
-pnpm add @nest-mcp/client @modelcontextprotocol/sdk
+pnpm add @nest-mcp/client@1 @modelcontextprotocol/sdk
 ```
 
 ## 2. Register the module

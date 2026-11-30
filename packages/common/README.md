@@ -9,7 +9,7 @@ Shared types, utilities, and constants for the `nest-mcp` toolkit. This package 
 ## Installation
 
 ```bash
-npm install @nest-mcp/common
+npm install @nest-mcp/common@1
 ```
 
 ## Contents

@@ -16,13 +16,13 @@ NestJS module for connecting to and consuming [Model Context Protocol (MCP)](htt
 ## Installation
 
 ```bash
-npm install @nest-mcp/client @modelcontextprotocol/sdk
+npm install @nest-mcp/client@1 @modelcontextprotocol/sdk
 ```
 
 or with pnpm:
 
 ```bash
-pnpm add @nest-mcp/client @modelcontextprotocol/sdk
+pnpm add @nest-mcp/client@1 @modelcontextprotocol/sdk
 ```
 
 ### Peer dependencies

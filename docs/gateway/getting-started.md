@@ -7,7 +7,7 @@ This guide walks through a minimal MCP gateway that aggregates two upstream serv
 Install the gateway and its peer dependencies:
 
 ```bash
-npm install @nest-mcp/gateway @nest-mcp/server @nest-mcp/client @nest-mcp/common
+npm install @nest-mcp/gateway@1 @nest-mcp/server@1 @nest-mcp/client@1 @nest-mcp/common@1
 npm install @modelcontextprotocol/sdk @nestjs/common @nestjs/core reflect-metadata rxjs
 ```
 
