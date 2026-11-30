@@ -769,4 +769,551 @@ describe('UpstreamManagerService', () => {
       await expect(service.reconnect('flaky')).resolves.toBe(false);
     });
   });
+
+  describe('static upstream credentials', () => {
+    it('authenticates the shared connection with the configured headers', async () => {
+      await service.connect({
+        name: 'crm',
+        transport: 'streamable-http',
+        url: 'http://localhost:3000/mcp',
+        headers: { Authorization: 'Bearer service-token' },
+      });
+
+      expect(MockedStreamable).toHaveBeenCalledWith(new URL('http://localhost:3000/mcp'), {
+        requestInit: { headers: { Authorization: 'Bearer service-token' } },
+      });
+      expect(service.isConnected('crm')).toBe(true);
+    });
+
+    it('hands the auth provider and the custom fetch to the shared connection', async () => {
+      const authProvider = { tokens: vi.fn() } as never;
+      const fetch = vi.fn();
+
+      await service.connect({
+        name: 'legacy',
+        transport: 'sse',
+        url: 'http://localhost:3000/sse',
+        authProvider,
+        fetch,
+      });
+
+      expect(MockedSSE).toHaveBeenCalledWith(new URL('http://localhost:3000/sse'), {
+        authProvider,
+        fetch,
+      });
+    });
+
+    it('uses the same credentials again when it reconnects', async () => {
+      await service.connect({
+        name: 'crm',
+        transport: 'streamable-http',
+        url: 'http://localhost:3000/mcp',
+        headers: { Authorization: 'Bearer service-token' },
+        reconnect: { enabled: true, delayMs: 0 },
+      });
+
+      await expect(service.reconnect('crm')).resolves.toBe(true);
+
+      expect(MockedStreamable).toHaveBeenCalledTimes(2);
+      expect(MockedStreamable.mock.calls[1]).toEqual(MockedStreamable.mock.calls[0]);
+    });
+
+    it('stores an error for HTTP credentials on a stdio upstream', async () => {
+      await service.connect({
+        name: 'local',
+        transport: 'stdio',
+        command: 'node',
+        headers: { Authorization: 'Bearer nope' },
+      });
+
+      expect(MockedStdio).not.toHaveBeenCalled();
+      expect(service.isConnected('local')).toBe(false);
+      expect(service.getStatus('local')?.error).toContain(
+        'uses stdio transport, which does not support "headers"',
+      );
+    });
+
+    it('stores an error for a per-caller resolver on a stdio upstream', async () => {
+      await service.connect({
+        name: 'local',
+        transport: 'stdio',
+        command: 'node',
+        callerCredentials: () => 'shared',
+      });
+
+      expect(service.isConnected('local')).toBe(false);
+      expect(service.getStatus('local')?.error).toContain('does not support "callerCredentials"');
+    });
+  });
+
+  describe('per-caller connections', () => {
+    const url = 'http://localhost:3000/mcp';
+    const alice = { user: { id: 'alice' }, sessionId: 's-1' };
+    const bob = { user: { id: 'bob' }, sessionId: 's-2' };
+
+    const upstream = (extra: Partial<UpstreamConfig> = {}): UpstreamConfig => ({
+      name: 'crm',
+      transport: 'streamable-http',
+      url,
+      headers: { Authorization: 'Bearer service-token' },
+      callerCredentials: ({ user }) => ({
+        headers: { Authorization: `Bearer upstream-${user?.id}` },
+      }),
+      ...extra,
+    });
+
+    const clientAt = (index: number) => MockedClient.mock.results[index].value;
+
+    const acquire = async (caller: { user: { id: string } }, name = 'crm') => {
+      const resolved = await service.resolveCaller(name, caller);
+      if (!resolved) throw new Error('expected per-caller credentials');
+      return service.acquireCallerClient(resolved);
+    };
+
+    describe('resolveCaller', () => {
+      it('resolves to undefined for an upstream without a resolver', async () => {
+        await service.connect({ name: 'plain', transport: 'streamable-http', url });
+
+        await expect(service.resolveCaller('plain', alice)).resolves.toBeUndefined();
+      });
+
+      it('resolves to undefined for an unknown upstream', async () => {
+        await expect(service.resolveCaller('nope', alice)).resolves.toBeUndefined();
+      });
+
+      it('runs the resolver of the upstream for the caller', async () => {
+        const callerCredentials = vi.fn().mockResolvedValue({ headers: { 'x-user': 'alice' } });
+        await service.connect(upstream({ callerCredentials }));
+
+        const resolved = await service.resolveCaller('crm', alice);
+
+        expect(callerCredentials).toHaveBeenCalledWith(
+          expect.objectContaining({ upstreamName: 'crm', user: alice.user, sessionId: 's-1' }),
+        );
+        expect(resolved).toMatchObject({
+          upstreamName: 'crm',
+          principal: 'alice',
+          credentials: { headers: { 'x-user': 'alice' } },
+        });
+      });
+
+      it('resolves to undefined when the resolver chooses the shared connection', async () => {
+        await service.connect(upstream({ callerCredentials: () => 'shared' }));
+
+        await expect(service.resolveCaller('crm', alice)).resolves.toBeUndefined();
+      });
+
+      it('rejects with a generic error when the resolver throws, and logs the cause', async () => {
+        const warn = vi
+          .spyOn((service as unknown as { logger: { warn: (m: string) => void } }).logger, 'warn')
+          .mockImplementation(() => undefined);
+        await service.connect(
+          upstream({
+            callerCredentials: () => {
+              throw new Error('exchange failed');
+            },
+          }),
+        );
+
+        await expect(service.resolveCaller('crm', alice)).rejects.toThrow(
+          'Could not resolve credentials for upstream "crm"',
+        );
+        expect(warn).toHaveBeenCalledWith(
+          'Refusing a call to upstream "crm": Could not resolve credentials for upstream "crm" (exchange failed)',
+        );
+        expect(MockedClient).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('opens nothing for callers at startup', async () => {
+      await service.connect(upstream());
+
+      expect(MockedClient).toHaveBeenCalledTimes(1);
+      expect(service.getCallerConnectionCount('crm')).toBe(0);
+    });
+
+    it('opens the caller connection with the credentials of the caller only', async () => {
+      await service.connect(upstream());
+
+      const lease = await acquire(alice);
+
+      expect(MockedClient).toHaveBeenCalledTimes(2);
+      expect(lease.client).toBe(clientAt(1));
+      expect(lease.client).not.toBe(service.getClient('crm'));
+      expect(MockedStreamable.mock.calls).toEqual([
+        [new URL(url), { requestInit: { headers: { Authorization: 'Bearer service-token' } } }],
+        [new URL(url), { requestInit: { headers: { Authorization: 'Bearer upstream-alice' } } }],
+      ]);
+    });
+
+    it('reuses the connection of a principal and separates principals', async () => {
+      await service.connect(upstream());
+
+      const first = await acquire(alice);
+      first.release();
+      const second = await acquire(alice);
+      const other = await acquire(bob);
+
+      expect(second.client).toBe(first.client);
+      expect(other.client).not.toBe(first.client);
+      expect(MockedClient).toHaveBeenCalledTimes(3);
+      expect(service.getCallerConnectionCount('crm')).toBe(2);
+    });
+
+    it('keeps the shared connection for lists and health checks', async () => {
+      await service.connect(upstream());
+      const shared = service.getClient('crm');
+
+      await acquire(alice);
+
+      expect(service.getClient('crm')).toBe(shared);
+      expect(service.isHealthy('crm')).toBe(true);
+    });
+
+    it('does not track list changes or task status on a caller connection', async () => {
+      const withRegistry = new UpstreamManagerService({ broadcastNotification: vi.fn() } as never);
+      await withRegistry.connect(upstream());
+
+      const resolved = await withRegistry.resolveCaller('crm', alice);
+      await withRegistry.acquireCallerClient(resolved as never);
+
+      expect(clientAt(0).setNotificationHandler).toHaveBeenCalledTimes(4);
+      expect(clientAt(1).setNotificationHandler).not.toHaveBeenCalled();
+    });
+
+    it('advertises the gateway roots on a caller connection', async () => {
+      await service.connectAll([upstream()], [{ uri: 'file:///workspace', name: 'workspace' }]);
+
+      await acquire(alice);
+
+      expect(MockedClient.mock.calls[1][1]).toEqual({
+        capabilities: { sampling: {}, elicitation: {}, roots: { listChanged: true } },
+      });
+      expect(clientAt(1).setRequestHandler).toHaveBeenCalledTimes(3);
+    });
+
+    it('bounds the handshake of a caller connection by the upstream timeout', async () => {
+      await service.connect(upstream({ timeout: 5000 }));
+      await service.connect(upstream({ name: 'erp' }));
+
+      await acquire(alice, 'crm');
+      await acquire(alice, 'erp');
+
+      expect(clientAt(2).connect).toHaveBeenCalledWith(expect.anything(), { timeout: 5000 });
+      expect(clientAt(3).connect).toHaveBeenCalledWith(expect.anything(), undefined);
+    });
+
+    it('rejects and closes the client when the caller connection cannot be opened', async () => {
+      await service.connect(upstream());
+      const failing = {
+        connect: vi.fn().mockRejectedValue(new Error('HTTP 401')),
+        close: vi.fn().mockResolvedValue(undefined),
+        setRequestHandler: vi.fn(),
+        setNotificationHandler: vi.fn(),
+      };
+      MockedClient.mockImplementationOnce(() => failing as never);
+
+      await expect(acquire(alice)).rejects.toThrow('HTTP 401');
+
+      expect(failing.close).toHaveBeenCalled();
+      expect(service.getCallerConnectionCount('crm')).toBe(0);
+      // The shared connection is unaffected and the next call tries again.
+      expect(service.isHealthy('crm')).toBe(true);
+      await expect(acquire(alice)).resolves.toBeDefined();
+    });
+
+    it('refuses a caller connection to an upstream that is not connected', async () => {
+      await expect(
+        service.acquireCallerClient({
+          upstreamName: 'nope',
+          principal: 'alice',
+          credentials: {},
+          fingerprint: 'f',
+        }),
+      ).rejects.toThrow('Upstream "nope" is not connected');
+    });
+
+    it('applies the pool limits of the upstream', async () => {
+      await service.connect(upstream({ callerPool: { maxSize: 1 } }));
+
+      await acquire(alice);
+
+      await expect(acquire(bob)).rejects.toThrow(
+        'All 1 per-caller connections to upstream "crm" are in use',
+      );
+    });
+
+    describe('sampling and elicitation', () => {
+      const handlersOf = (client: ReturnType<typeof clientAt>) => ({
+        sampling: client.setRequestHandler.mock.calls[0][1] as (req: unknown) => Promise<unknown>,
+        elicitation: client.setRequestHandler.mock.calls[1][1] as (
+          req: unknown,
+        ) => Promise<unknown>,
+      });
+      const samplingResult = {
+        role: 'assistant',
+        content: { type: 'text', text: 'ok' },
+        model: 'm',
+      };
+
+      it('routes requests on a caller connection to the forwarders bound to it', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const createMessage = vi.fn().mockResolvedValue(samplingResult);
+        const elicit = vi.fn().mockResolvedValue({ action: 'accept', content: {} });
+
+        service.bindCallerForwarders(lease.client, { createMessage, elicit });
+        const handlers = handlersOf(clientAt(1));
+
+        await expect(handlers.sampling({ params: { maxTokens: 1 } })).resolves.toMatchObject({
+          role: 'assistant',
+          model: 'm',
+        });
+        await expect(handlers.elicitation({ params: { message: 'hi' } })).resolves.toEqual({
+          action: 'accept',
+          content: {},
+        });
+        expect(createMessage).toHaveBeenCalledWith({ maxTokens: 1 });
+        expect(elicit).toHaveBeenCalledWith({ message: 'hi' });
+      });
+
+      it('keeps the forwarders of two callers apart', async () => {
+        await service.connect(upstream());
+        const aliceLease = await acquire(alice);
+        const bobLease = await acquire(bob);
+        const toAlice = vi.fn().mockResolvedValue(samplingResult);
+        const toBob = vi.fn().mockResolvedValue(samplingResult);
+        service.bindCallerForwarders(aliceLease.client, { createMessage: toAlice });
+        service.bindCallerForwarders(bobLease.client, { createMessage: toBob });
+
+        await handlersOf(clientAt(2)).sampling({ params: {} });
+
+        expect(toBob).toHaveBeenCalledTimes(1);
+        expect(toAlice).not.toHaveBeenCalled();
+      });
+
+      it('never falls back to the forwarders of the shared connection', async () => {
+        await service.connect(upstream());
+        await acquire(alice);
+        const shared = vi.fn();
+        service.activateSampling('crm', shared);
+        service.activateElicitation('crm', shared);
+        const handlers = handlersOf(clientAt(1));
+
+        await expect(handlers.sampling({ params: {} })).rejects.toThrow(
+          'Upstream "crm" requested sampling but no downstream client context is active',
+        );
+        await expect(handlers.elicitation({ params: {} })).rejects.toThrow(
+          'Upstream "crm" requested elicitation but no downstream client context is active',
+        );
+        expect(shared).not.toHaveBeenCalled();
+      });
+
+      it('leaves the shared connection on its own forwarders', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        service.bindCallerForwarders(lease.client, { createMessage: vi.fn() });
+
+        await expect(handlersOf(clientAt(0)).sampling({ params: {} })).rejects.toThrow(
+          'requested sampling but no downstream client context is active',
+        );
+      });
+
+      it('stops forwarding when the binding is released', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const createMessage = vi.fn();
+
+        const stop = service.bindCallerForwarders(lease.client, { createMessage });
+        stop();
+
+        await expect(handlersOf(clientAt(1)).sampling({ params: {} })).rejects.toThrow(
+          'no downstream client context is active',
+        );
+      });
+
+      it('does not let a finished call remove the binding of a newer one', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const newer = vi.fn().mockResolvedValue(samplingResult);
+
+        const stopOlder = service.bindCallerForwarders(lease.client, { createMessage: vi.fn() });
+        service.bindCallerForwarders(lease.client, { createMessage: newer });
+        stopOlder();
+
+        await handlersOf(clientAt(1)).sampling({ params: {} });
+        expect(newer).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps forwarding for an older call after a newer call of the same caller ends', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const older = vi.fn().mockResolvedValue(samplingResult);
+        const newer = vi.fn().mockResolvedValue(samplingResult);
+
+        service.bindCallerForwarders(lease.client, { createMessage: older });
+        const stopNewer = service.bindCallerForwarders(lease.client, { createMessage: newer });
+        stopNewer();
+        stopNewer();
+
+        await handlersOf(clientAt(1)).sampling({ params: {} });
+        expect(older).toHaveBeenCalledTimes(1);
+        expect(newer).not.toHaveBeenCalled();
+      });
+
+      it('skips a newer call that cannot take the request', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const older = vi.fn().mockResolvedValue({ action: 'accept', content: {} });
+
+        service.bindCallerForwarders(lease.client, { elicit: older });
+        service.bindCallerForwarders(lease.client, { createMessage: vi.fn() });
+
+        await handlersOf(clientAt(1)).elicitation({ params: { message: 'hi' } });
+        expect(older).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('lifecycle', () => {
+      it('closes the caller connections of an upstream that is disconnected', async () => {
+        await service.connect(upstream());
+        await service.connect(upstream({ name: 'erp' }));
+        const idle = await acquire(alice);
+        idle.release();
+        await acquire(bob);
+        await acquire(alice, 'erp');
+
+        await service.disconnect('crm');
+
+        expect(clientAt(2).close).toHaveBeenCalled();
+        expect(clientAt(3).close).toHaveBeenCalled();
+        expect(clientAt(4).close).not.toHaveBeenCalled();
+        expect(service.getCallerConnectionCount('crm')).toBe(0);
+        expect(service.getCallerConnectionCount('erp')).toBe(1);
+      });
+
+      it('closes every caller connection on module destroy and opens no more', async () => {
+        await service.connect(upstream());
+        const idle = await acquire(alice);
+        idle.release();
+        await acquire(bob);
+        const resolved = await service.resolveCaller('crm', alice);
+
+        await service.onModuleDestroy();
+
+        expect(clientAt(1).close).toHaveBeenCalled();
+        expect(clientAt(2).close).toHaveBeenCalled();
+        expect(service.getCallerConnectionCount('crm')).toBe(0);
+        await expect(service.acquireCallerClient(resolved as never)).rejects.toThrow(
+          'The connection pool of upstream "crm" is closed',
+        );
+        expect(MockedClient).toHaveBeenCalledTimes(3);
+      });
+
+      it('survives a caller client whose close() fails', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        clientAt(1).close.mockRejectedValueOnce(new Error('close failed'));
+        lease.release();
+
+        await expect(service.onModuleDestroy()).resolves.toBeUndefined();
+      });
+
+      it('ends the upstream session of a caller connection before closing it', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const order: string[] = [];
+        clientAt(1).transport = {
+          sessionId: 'upstream-session',
+          terminateSession: vi.fn(async () => {
+            order.push('terminate');
+          }),
+        };
+        clientAt(1).close.mockImplementation(async () => {
+          order.push('close');
+        });
+        lease.release();
+
+        await service.disconnect('crm');
+
+        expect(order).toEqual(['terminate', 'close']);
+      });
+
+      it('closes a caller connection even when ending its session fails', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        clientAt(1).transport = {
+          sessionId: 'upstream-session',
+          terminateSession: vi.fn().mockRejectedValue(new Error('HTTP 401')),
+        };
+        lease.release();
+
+        await service.disconnect('crm');
+
+        expect(clientAt(1).close).toHaveBeenCalled();
+      });
+
+      it('does not wait for an upstream that never answers the session end', async () => {
+        vi.useFakeTimers();
+        try {
+          await service.connect(upstream());
+          const lease = await acquire(alice);
+          clientAt(1).transport = {
+            sessionId: 'upstream-session',
+            terminateSession: vi.fn(() => new Promise<void>(() => undefined)),
+          };
+          lease.release();
+
+          const disconnected = service.disconnect('crm');
+          await vi.advanceTimersByTimeAsync(2000);
+          await disconnected;
+
+          expect(clientAt(1).close).toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('does not end a session that was never established', async () => {
+        await service.connect(upstream());
+        const lease = await acquire(alice);
+        const terminateSession = vi.fn();
+        clientAt(1).transport = { terminateSession };
+        lease.release();
+
+        await service.disconnect('crm');
+
+        expect(terminateSession).not.toHaveBeenCalled();
+        expect(clientAt(1).close).toHaveBeenCalled();
+      });
+
+      it('opens fresh caller connections after the upstream reconnected', async () => {
+        await service.connect(upstream({ reconnect: { enabled: true, delayMs: 0 } }));
+        const before = await acquire(alice);
+        before.release();
+
+        await expect(service.reconnect('crm')).resolves.toBe(true);
+        const after = await acquire(alice);
+
+        expect(clientAt(1).close).toHaveBeenCalled();
+        expect(after.client).not.toBe(before.client);
+      });
+
+      it('closes an idle caller connection after the idle timeout', async () => {
+        vi.useFakeTimers();
+        try {
+          await service.connect(upstream({ callerPool: { idleTimeoutMs: 1000 } }));
+          const lease = await acquire(alice);
+          lease.release();
+
+          await vi.advanceTimersByTimeAsync(1000);
+
+          expect(clientAt(1).close).toHaveBeenCalled();
+          expect(service.getCallerConnectionCount('crm')).toBe(0);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
+  });
 });
