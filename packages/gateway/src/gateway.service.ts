@@ -25,6 +25,7 @@ import { ResourceAggregatorService } from './routing/resource-aggregator.service
 import type { AggregatedResource } from './routing/resource-aggregator.service';
 import { ResourceTemplateAggregatorService } from './routing/resource-template-aggregator.service';
 import type { AggregatedResourceTemplate } from './routing/resource-template-aggregator.service';
+import { toGatewayResourceUri } from './routing/resource-uri';
 import { RouterService } from './routing/router.service';
 import { ToolAggregatorService } from './routing/tool-aggregator.service';
 import type { AggregatedTool } from './routing/tool-aggregator.service';
@@ -303,8 +304,9 @@ export class GatewayService {
 
   /**
    * Read a resource template URI by matching against cached templates and
-   * forwarding to the appropriate upstream, stripping any gateway-added prefix
-   * by re-expanding with the original upstream URI template.
+   * forwarding to the appropriate upstream. The upstream URI is the original
+   * upstream template expanded with the matched variables, whichever form the
+   * gateway lists the template under.
    *
    * Errors follow the same contract as {@link readResource}.
    */
@@ -353,12 +355,13 @@ export class GatewayService {
       );
     }
 
-    // Rewrite upstream URIs back into the gateway's (prefixed) URI space so
-    // clients can correlate contents with the URI they requested.
-    const prefix = uri.endsWith(originalUri) ? uri.slice(0, uri.length - originalUri.length) : '';
+    // Rewrite upstream URIs back into the gateway's URI space so clients can
+    // correlate contents with the URI they requested. Other contents get the
+    // URI the gateway would list them under.
+    const prefix = this.router.getPrefixForUpstream(upstreamName);
     const contents = (result.contents as ResourceContent[]).map((content) => ({
       ...content,
-      uri: content.uri === originalUri ? uri : `${prefix}${content.uri}`,
+      uri: content.uri === originalUri ? uri : toGatewayResourceUri(prefix, content.uri),
     }));
     return { contents };
   }

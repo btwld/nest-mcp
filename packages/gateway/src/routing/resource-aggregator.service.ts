@@ -5,6 +5,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { UpstreamManagerService } from '../upstream/upstream-manager.service';
 import { extractErrorMessage } from '../utils/error-utils';
 import { collectFulfilled } from '../utils/settled-results';
+import { toGatewayResourceUri } from './resource-uri';
 import { RouterService } from './router.service';
 
 type UpstreamClient = NonNullable<ReturnType<UpstreamManagerService['getClient']>>;
@@ -114,7 +115,7 @@ function toAggregatedResource(
   prefix?: string,
 ): AggregatedResource {
   return {
-    uri: prefix ? `${prefix}://${resource.uri}` : resource.uri,
+    uri: toGatewayResourceUri(prefix, resource.uri),
     name: resource.name ?? resource.uri,
     ...(resource.title !== undefined ? { title: resource.title } : {}),
     description: resource.description,

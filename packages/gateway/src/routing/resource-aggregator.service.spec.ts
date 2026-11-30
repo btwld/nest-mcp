@@ -66,6 +66,67 @@ describe('ResourceAggregatorService', () => {
       });
     });
 
+    it('lists a resource whose prefixed URI is not a valid URL in the fallback form', async () => {
+      upstreamManager.getAllNames.mockReturnValue(['office', 'catalog']);
+      upstreamManager.getClient.mockImplementation((name: string) => ({
+        listResources: vi.fn().mockResolvedValue({
+          resources:
+            name === 'office'
+              ? [{ uri: 'profile://me', name: 'profile' }]
+              : [
+                  { uri: 'urn:isbn:9780131103627', name: 'book' },
+                  { uri: 'shelf://fiction', name: 'shelf' },
+                ],
+        }),
+      }));
+      router.getPrefixForUpstream.mockImplementation((name: string) =>
+        name === 'office' ? 'back_office' : 'catalog',
+      );
+
+      const resources = await service.aggregateAll();
+
+      expect(
+        resources.map(({ uri, originalUri, upstreamName }) => ({ uri, originalUri, upstreamName })),
+      ).toEqual([
+        {
+          uri: 'gateway:back_office:profile%3A%2F%2Fme',
+          originalUri: 'profile://me',
+          upstreamName: 'office',
+        },
+        {
+          uri: 'gateway:catalog:urn%3Aisbn%3A9780131103627',
+          originalUri: 'urn:isbn:9780131103627',
+          upstreamName: 'catalog',
+        },
+        // Valid under the prefix: listed as before.
+        {
+          uri: 'catalog://shelf://fiction',
+          originalUri: 'shelf://fiction',
+          upstreamName: 'catalog',
+        },
+      ]);
+    });
+
+    it('lists an unprefixed resource whose URI is not a valid URL in the fallback form', async () => {
+      upstreamManager.getAllNames.mockReturnValue(['plain']);
+      upstreamManager.getClient.mockReturnValue({
+        listResources: vi.fn().mockResolvedValue({
+          resources: [
+            { uri: 'users/42', name: 'user' },
+            { uri: 'urn:isbn:1', name: 'book' },
+          ],
+        }),
+      });
+      router.getPrefixForUpstream.mockReturnValue('');
+
+      const resources = await service.aggregateAll();
+
+      expect(resources.map((r) => [r.uri, r.originalUri])).toEqual([
+        ['gateway::users%2F42', 'users/42'],
+        ['urn:isbn:1', 'urn:isbn:1'],
+      ]);
+    });
+
     it('should use raw URI when no prefix exists', async () => {
       upstreamManager.getAllNames.mockReturnValue(['files']);
       upstreamManager.getClient.mockReturnValue({

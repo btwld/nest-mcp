@@ -93,6 +93,8 @@ export class MyService {
 
 Resources use a URI-based prefix scheme instead of underscore separation. When a resource from an upstream with prefix `weather` has URI `file:///data.json`, the gateway exposes it as `weather://file:///data.json`. The same applies to resource templates.
 
+When `{prefix}://{upstream URI}` is not a valid URL, the resource is listed as `gateway:{prefix}:{percent-encoded upstream URI}` instead; see [Resources listed under `gateway:` instead of the prefix](#resources-listed-under-gateway-instead-of-the-prefix).
+
 A client reads a resource with the gateway URI exactly as it is listed. The gateway also accepts the form a URL parser gives that URI: parsing `weather://file:///data.json` yields `weather://file///data.json` (the empty port after `file` is dropped), and some clients send that form. Both reach the upstream resource `file:///data.json`. A URI under a resource template works the same way: with the upstream template `notes://{id}` listed as `weather://notes://{id}`, both `weather://notes://42` and `weather://notes//42` read `notes://42` from the upstream.
 
 `resources/read` results use the gateway URI as well: the `uri` of each returned content item is rewritten into the gateway's URI space (`weather://file:///data.json`), so clients can match contents to the URI they requested.
@@ -105,14 +107,41 @@ Read failures are returned as JSON-RPC errors, not as text content:
 | Upstream rejects the request as invalid (`-32602`) | `-32602` |
 | Upstream disconnected, unhealthy, timed out or failed | `-32603`, with a message naming the upstream |
 
-### Gateway URIs that are not valid URLs
+### Resources listed under `gateway:` instead of the prefix
 
-The prefix is the scheme of every gateway URI, and the result has to be a valid URL for the resource to be readable. Two shapes are not:
+> **These URIs do not start with the upstream prefix.** A resource whose `{prefix}://{upstream URI}` is not a valid URL is listed as `gateway:{prefix}:{upstream URI}`, with the prefix and the upstream URI percent-encoded. A client that selects resources by `{prefix}://` has to match `gateway:{prefix}:` as well.
 
-- A prefix that is not a valid URI scheme: a scheme is a letter followed by letters, digits, `+`, `-` or `.`, so `back_office://file:///data.json` is not a URL. The gateway logs a warning at startup for each such prefix. Underscores are fine for tools and prompts; use a prefix like `back-office` when the upstream also exposes resources.
-- An upstream URI with no `//` after its scheme whose next part is not a number, such as `urn:isbn:9780131103627`: in `catalog://urn:isbn:9780131103627` the text after `urn:` is read as a port.
+A resource handler receives the requested URI as a URL, so the gateway can only serve a URI that is one. `{prefix}://{upstream URI}` is not a valid URL in two situations:
 
-These resources and templates are still listed, but `resources/read` fails with `-32602` and a message saying the URI is not a valid URL.
+- **The prefix is not a URI scheme.** A scheme is a letter followed by letters, digits, `+`, `-` or `.`, so `back_office://file:///data.json` is not a URL. This applies to every resource and resource template of that upstream, and the gateway logs one line at startup naming the form they are listed under.
+- **The upstream URI cannot follow `//`.** In `catalog://urn:isbn:9780131103627` the text after `urn:` is read as a port and is not a number. The same happens with `tel:+15550100`, `data:text/plain,hi`, or a URI containing a space. This applies to the individual resource: other resources of the same upstream keep the normal form.
+
+Those resources and templates are listed in the fallback form:
+
+| Upstream prefix | Upstream URI or template | Gateway URI or template |
+|-----------------|--------------------------|-------------------------|
+| `weather` | `file:///data.json` | `weather://file:///data.json` (normal form) |
+| `back_office` | `file:///data.json` | `gateway:back_office:file%3A%2F%2F%2Fdata.json` |
+| `back_office` | `notes://{id}` | `gateway:back_office:notes%3A%2F%2F{id}` |
+| `catalog` | `urn:isbn:9780131103627` | `gateway:catalog:urn%3Aisbn%3A9780131103627` |
+| `catalog` | `urn:isbn:{isbn}` | `gateway:catalog:urn%3Aisbn%3A{isbn}` |
+| `catalog` | `shelf://fiction` | `catalog://shelf://fiction` (normal form) |
+
+The rules of the fallback form:
+
+- The prefix and the upstream URI are each encoded with `encodeURIComponent`, so the only `:` characters left are the two separators and the URI contains no `/`. Decoding the two parts gives back the prefix and the upstream URI.
+- It is a valid URL for every prefix and every upstream URI, and a URL parser returns it unchanged, so there is a single spelling to send. Read it exactly as it is listed.
+- It cannot be confused with a URI of the normal form: those always contain `://`, also for an upstream whose prefix is literally `gateway` (`gateway://file:///data.json`).
+- In a template, the literal text is encoded and the expressions are kept as written. A client expands `gateway:catalog:urn%3Aisbn%3A{isbn}` like any other template, and the gateway reads the upstream template `urn:isbn:{isbn}` with the same variables.
+- The `uri` of the contents in a `resources/read` result follows the same rule as the lists.
+
+To keep every resource of an upstream under `{prefix}://`, give the upstream a prefix that is a URI scheme (`back-office` instead of `back_office`). Underscores are fine when the upstream exposes tools and prompts only.
+
+Details worth knowing:
+
+- A template keeps the normal form when URIs under it can be valid URLs. `crm://item:{id}` (upstream `item:{id}`) stays as it is, because a numeric `id` reads as a port; under that template a non-numeric `id` is still refused with `-32602` and a message saying the URI is not a valid URL.
+- An upstream with an empty prefix (`toolPrefix: ''`) lists its URIs unchanged. One that is not a valid URL by itself, such as the relative reference `users/42`, is listed as `gateway::users%2F42`.
+- In the fallback form, literal text and variable values are percent-encoded alike. Under a template with several variables, such as `gateway:crm:pairs%3A{a}%2F{b}` (upstream `pairs:{a}/{b}`), a value that contains the text between the variables (`/` here) is read as part of the first variable.
 
 ### Resource template expressions
 
@@ -146,8 +175,8 @@ The gateway includes four aggregator services that collect items from all health
 | Service | Aggregates |
 |---------|-----------|
 | `ToolAggregatorService` | Tools -- applies prefix to tool names |
-| `ResourceAggregatorService` | Resources -- applies prefix to URIs |
-| `ResourceTemplateAggregatorService` | Resource templates -- applies prefix to URI templates |
+| `ResourceAggregatorService` | Resources -- applies prefix to URIs, or the `gateway:` fallback form |
+| `ResourceTemplateAggregatorService` | Resource templates -- applies prefix to URI templates, or the `gateway:` fallback form |
 | `PromptAggregatorService` | Prompts -- applies prefix to prompt names |
 
 All aggregators support pagination via `drainAllPages` from `@nest-mcp/common`, so they correctly handle upstream servers that paginate their list responses.

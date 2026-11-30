@@ -1,9 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { UpstreamConfig } from '../upstream/upstream.interface';
+import { gatewayFallbackUriBase } from './resource-uri';
 import type { ResolvedRoute, RoutingConfig } from './route-config.interface';
 
-/** A URI scheme: a letter followed by letters, digits, `+`, `-` or `.`. */
-const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*$/;
+/**
+ * A prefix that can start a URL: a URI scheme (a letter followed by letters,
+ * digits, `+`, `-` or `.`), alone or followed by `:`.
+ */
+const STARTS_WITH_URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*(?::|$)/;
 
 @Injectable()
 export class RouterService {
@@ -41,7 +45,7 @@ export class RouterService {
       (a, b) => b.length - a.length,
     );
     this.warnOnOverlappingPrefixes();
-    this.warnOnPrefixesUnusableAsUriScheme();
+    this.logPrefixesUnusableAsUriScheme();
 
     this.logger.log(`Configured prefix routing for ${this.prefixToName.size} upstreams`);
   }
@@ -73,16 +77,17 @@ export class RouterService {
   }
 
   /**
-   * Resources are listed as `{prefix}://{upstream URI}`, so the prefix is the
-   * scheme of every gateway URI. With a prefix that is not a valid scheme
-   * those URIs are not valid URLs, and the server cannot serve them.
+   * Resources are listed as `{prefix}://{upstream URI}`, with the prefix as
+   * the scheme. A prefix that is not a valid scheme cannot form a URL, so the
+   * resources of its upstream are listed in the fallback form instead. Say so
+   * once at startup, because those URIs do not start with the prefix.
    */
-  private warnOnPrefixesUnusableAsUriScheme(): void {
+  private logPrefixesUnusableAsUriScheme(): void {
     for (const [prefix, upstreamName] of this.prefixToName) {
-      // An empty prefix leaves resource URIs as the upstream lists them.
-      if (prefix === '' || URI_SCHEME.test(prefix)) continue;
-      this.logger.warn(
-        `Tool prefix "${prefix}" (upstream "${upstreamName}") is not a valid URI scheme (a letter followed by letters, digits, "+", "-" or "."): resources and resource templates of this upstream are listed under "${prefix}://" but cannot be read through the gateway.`,
+      // An empty prefix adds no scheme: URIs are judged as the upstream lists them.
+      if (prefix === '' || STARTS_WITH_URI_SCHEME.test(prefix)) continue;
+      this.logger.log(
+        `Tool prefix "${prefix}" (upstream "${upstreamName}") is not a valid URI scheme (a letter followed by letters, digits, "+", "-" or "."): resources and resource templates of this upstream are listed as "${gatewayFallbackUriBase(prefix)}<percent-encoded upstream URI>" instead of "${prefix}://<upstream URI>".`,
       );
     }
   }

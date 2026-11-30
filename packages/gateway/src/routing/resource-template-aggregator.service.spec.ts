@@ -66,6 +66,36 @@ describe('ResourceTemplateAggregatorService', () => {
       });
     });
 
+    it('lists a template whose prefixed form cannot be a valid URL in the fallback form', async () => {
+      upstreamManager.getAllNames.mockReturnValue(['office', 'catalog']);
+      upstreamManager.getClient.mockImplementation((name: string) => ({
+        listResourceTemplates: vi.fn().mockResolvedValue({
+          resourceTemplates:
+            name === 'office'
+              ? [{ uriTemplate: 'notes://{id}', name: 'note' }]
+              : [
+                  { uriTemplate: 'urn:isbn:{isbn}', name: 'book' },
+                  { uriTemplate: 'shelf://{genre}', name: 'shelf' },
+                  { uriTemplate: 'item:{id}', name: 'item' },
+                ],
+        }),
+      }));
+      router.getPrefixForUpstream.mockImplementation((name: string) =>
+        name === 'office' ? 'back_office' : 'catalog',
+      );
+
+      const templates = await service.aggregateAll();
+
+      expect(templates.map((t) => [t.uriTemplate, t.originalUriTemplate, t.upstreamName])).toEqual([
+        ['gateway:back_office:notes%3A%2F%2F{id}', 'notes://{id}', 'office'],
+        ['gateway:catalog:urn%3Aisbn%3A{isbn}', 'urn:isbn:{isbn}', 'catalog'],
+        // Valid under the prefix: listed as before.
+        ['catalog://shelf://{genre}', 'shelf://{genre}', 'catalog'],
+        // Numeric ids are valid URLs under the prefix, so it stays as well.
+        ['catalog://item:{id}', 'item:{id}', 'catalog'],
+      ]);
+    });
+
     it('should use raw uriTemplate when no prefix exists', async () => {
       upstreamManager.getAllNames.mockReturnValue(['files']);
       upstreamManager.getClient.mockReturnValue({

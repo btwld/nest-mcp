@@ -205,7 +205,7 @@ describe('gateway resource URIs e2e', () => {
   });
 });
 
-/** An upstream whose resource URI has no `//` after the scheme. */
+/** An upstream whose URIs have no `//` after the scheme. */
 @Injectable()
 class CatalogCapabilities {
   @Resource({
@@ -217,7 +217,57 @@ class CatalogCapabilities {
   book(uri: URL) {
     return `upstream read ${uri.href}`;
   }
+
+  // Valid under the `catalog` prefix, so it is listed in the normal form.
+  @Resource({
+    uri: 'shelf://fiction',
+    name: 'shelf',
+    description: 'A shelf',
+    mimeType: 'text/plain',
+  })
+  shelf(uri: URL) {
+    return `upstream read ${uri.href}`;
+  }
+
+  @ResourceTemplate({
+    uriTemplate: 'urn:issn:{issn}',
+    name: 'journal',
+    description: 'A journal by ISSN',
+    mimeType: 'text/plain',
+  })
+  journal(uri: URL, params: { issn: string }) {
+    return `upstream read ${uri.href} as journal "${params.issn}"`;
+  }
 }
+
+/** Upstream URI and the URI the gateway lists it under. */
+const FALLBACK_RESOURCES = [
+  // A prefix that is not a URI scheme: every resource of the upstream.
+  ['accounts:1001/profile', 'gateway:back_office:accounts%3A1001%2Fprofile'],
+  ['file:///reports/q3.txt', 'gateway:back_office:file%3A%2F%2F%2Freports%2Fq3.txt'],
+  [
+    'https://example.com/docs/intro',
+    'gateway:back_office:https%3A%2F%2Fexample.com%2Fdocs%2Fintro',
+  ],
+  ['profile://me', 'gateway:back_office:profile%3A%2F%2Fme'],
+  // An upstream URI whose text after the scheme would read as a port.
+  ['urn:isbn:9780131103627', 'gateway:catalog:urn%3Aisbn%3A9780131103627'],
+] as const;
+
+/** Gateway URI, the upstream URI it stands for, and the template variable. */
+const FALLBACK_TEMPLATE_READS = [
+  ['gateway:back_office:notes%3A%2F%2F42', 'notes://42', 'note "42"'],
+  [
+    'gateway:back_office:notes%3A%2F%2Frelease%20plan',
+    'notes://release%20plan',
+    'note "release plan"',
+  ],
+  // Values holding characters the literal text of the template is made of.
+  ['gateway:back_office:notes%3A%2F%2Fa%2Fb', 'notes://a%2Fb', 'note "a/b"'],
+  ['gateway:back_office:notes%3A%2F%2Fa%3Ab', 'notes://a%3Ab', 'note "a:b"'],
+  ['gateway:back_office:file%3A%2F%2F%2Flogs%2Fapp.log', 'file:///logs/app.log', 'log "app.log"'],
+  ['gateway:catalog:urn%3Aissn%3A2049-3630', 'urn:issn:2049-3630', 'journal "2049-3630"'],
+] as const;
 
 describe('gateway URIs that are not valid URLs e2e', () => {
   let records: E2eApp;
@@ -272,29 +322,70 @@ describe('gateway URIs that are not valid URLs e2e', () => {
     await records?.close();
   });
 
-  it('lists them', async () => {
+  it('lists them in the fallback form, as valid URLs that parsing leaves unchanged', async () => {
     const { resources } = await client.listResources();
-    expect(resources.map((resource) => resource.uri).sort()).toEqual([
-      'back_office://accounts:1001/profile',
-      'back_office://file:///reports/q3.txt',
-      'back_office://https://example.com/docs/intro',
-      'back_office://profile://me',
-      'catalog://urn:isbn:9780131103627',
+    const uris = resources.map((resource) => resource.uri).sort();
+    expect(uris).toEqual(
+      [
+        ...FALLBACK_RESOURCES.map(([, gatewayUri]) => gatewayUri),
+        'catalog://shelf://fiction',
+      ].sort(),
+    );
+
+    const { resourceTemplates } = await client.listResourceTemplates();
+    expect(resourceTemplates.map((template) => template.uriTemplate).sort()).toEqual([
+      'gateway:back_office:file%3A%2F%2F%2Flogs%2F{name}',
+      'gateway:back_office:notes%3A%2F%2F{id}',
+      'gateway:catalog:urn%3Aissn%3A{issn}',
     ]);
+
+    for (const [, gatewayUri] of FALLBACK_RESOURCES) {
+      expect(new URL(gatewayUri).href).toBe(gatewayUri);
+    }
   });
 
-  // A prefix that is not a URI scheme, an upstream URI whose text after the
-  // scheme reads as a port, and a URI under a template with such a prefix.
+  it.each(FALLBACK_RESOURCES)(
+    'reads %s through its gateway URI %s',
+    async (upstreamUri, gatewayUri) => {
+      const content = await read(client, gatewayUri);
+
+      expect(content.text).toBe(`upstream read ${upstreamUri}`);
+      expect(content.uri).toBe(gatewayUri);
+    },
+  );
+
+  it('still reads a resource of the same upstream that is a valid URL under the prefix', async () => {
+    const content = await read(client, 'catalog://shelf://fiction');
+
+    expect(content.text).toBe('upstream read shelf://fiction');
+    expect(content.uri).toBe('catalog://shelf://fiction');
+  });
+
+  it.each(FALLBACK_TEMPLATE_READS)(
+    'reads %s from the upstream template as %s',
+    async (gatewayUri, upstreamUri, variable) => {
+      const content = await read(client, gatewayUri);
+
+      expect(content.text).toBe(`upstream read ${upstreamUri} as ${variable}`);
+      expect(content.uri).toBe(gatewayUri);
+    },
+  );
+
+  // The form these resources were listed under before, which is not a URL.
+  it.each(['back_office://profile://me', 'catalog://urn:isbn:9780131103627'])(
+    'no longer knows %s',
+    async (uri) => {
+      await expect(client.readResource({ uri })).rejects.toMatchObject({
+        code: expect.any(Number),
+      });
+    },
+  );
+
+  // A prefix no upstream has, and a URI no resource or template stands behind.
   it.each([
-    'back_office://profile://me',
-    'catalog://urn:isbn:9780131103627',
-    'back_office://notes://42',
-  ])('refuses to read %s and says why', async (gatewayUri) => {
-    await expect(client.readResource({ uri: gatewayUri })).rejects.toMatchObject({
-      code: -32602,
-      message: expect.stringContaining(
-        `Resource "${gatewayUri}" cannot be read: its URI is not a valid URL`,
-      ),
-    });
+    'gateway:front_office:profile%3A%2F%2Fme',
+    'gateway:catalog:urn%3Aisbn%3A0000000000000',
+  ])('rejects the unknown fallback URI %s', async (uri) => {
+    await expect(client.readResource({ uri })).rejects.toMatchObject({ code: -32602 });
   });
 });

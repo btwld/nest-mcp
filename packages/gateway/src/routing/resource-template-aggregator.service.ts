@@ -6,6 +6,7 @@ import { UpstreamManagerService } from '../upstream/upstream-manager.service';
 import { extractErrorMessage } from '../utils/error-utils';
 import { collectFulfilled } from '../utils/settled-results';
 import type { AggregatedResourceAnnotations } from './resource-aggregator.service';
+import { toGatewayResourceUriTemplate } from './resource-uri';
 import { RouterService } from './router.service';
 
 type UpstreamClient = NonNullable<ReturnType<UpstreamManagerService['getClient']>>;
@@ -117,7 +118,7 @@ function toAggregatedTemplate(
   prefix?: string,
 ): AggregatedResourceTemplate {
   return {
-    uriTemplate: prefix ? `${prefix}://${template.uriTemplate}` : template.uriTemplate,
+    uriTemplate: toGatewayResourceUriTemplate(prefix, template.uriTemplate),
     name: template.name ?? template.uriTemplate,
     ...(template.title !== undefined ? { title: template.title } : {}),
     description: template.description,

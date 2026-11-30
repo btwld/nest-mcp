@@ -147,29 +147,43 @@ describe('RouterService', () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('"api_v2"'));
     });
 
-    it('warns when a prefix cannot be the scheme of a resource URI', () => {
-      const warn = vi.spyOn(
-        (service as unknown as { logger: { warn: (m: string) => void } }).logger,
-        'warn',
-      );
+    it('says how resources are listed when a prefix cannot be the scheme of a resource URI', () => {
+      const logger = (
+        service as unknown as {
+          logger: { log: (m: string) => void; warn: (m: string) => void };
+        }
+      ).logger;
+      const log = vi.spyOn(logger, 'log');
+      const warn = vi.spyOn(logger, 'warn');
       service.configure(
         [
           { name: 'crm', url: 'http://localhost', transport: 'sse' },
-          // Unprefixed: resource URIs stay as the upstream lists them.
+          // Unprefixed: resource URIs are judged as the upstream lists them.
           { name: 'plain', url: 'http://localhost', transport: 'sse', toolPrefix: '' },
           { name: 'git.hub', url: 'http://localhost', transport: 'sse', toolPrefix: 'gh-v2+x' },
+          // A scheme followed by a colon still starts a URL.
+          { name: 'colon', url: 'http://localhost', transport: 'sse', toolPrefix: 'app:v2' },
           { name: 'office', url: 'http://localhost', transport: 'sse', toolPrefix: 'back_office' },
           { name: 'two', url: 'http://localhost', transport: 'sse', toolPrefix: '2fa' },
+          { name: 'spaced', url: 'http://localhost', transport: 'sse', toolPrefix: 'my api' },
         ],
         routing,
       );
 
-      const warned = warn.mock.calls.map(([message]) => message);
-      expect(warned).toEqual([
-        expect.stringContaining('Tool prefix "back_office" (upstream "office") is not a valid URI'),
-        expect.stringContaining('Tool prefix "2fa" (upstream "two") is not a valid URI'),
+      const logged = log.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.includes('is not a valid URI scheme'));
+      expect(logged).toEqual([
+        expect.stringContaining('Tool prefix "back_office" (upstream "office")'),
+        expect.stringContaining('Tool prefix "2fa" (upstream "two")'),
+        expect.stringContaining('Tool prefix "my api" (upstream "spaced")'),
       ]);
-      expect(warned[0]).toContain('"back_office://"');
+      expect(logged[0]).toContain(
+        'listed as "gateway:back_office:<percent-encoded upstream URI>" instead of "back_office://<upstream URI>"',
+      );
+      expect(logged[2]).toContain('"gateway:my%20api:<percent-encoded upstream URI>"');
+      // Such a prefix is a supported configuration, not a problem to warn about.
+      expect(warn).not.toHaveBeenCalled();
     });
   });
 

@@ -20,13 +20,11 @@ and to a server's own resources with, for example, a space in the URI.
   Template variables always come from the normalized request. A request that resolves to nothing
   still goes to the SDK's own handler, so unknown URIs are reported as before.
 - **`@nest-mcp/gateway`** reads resources, and resource templates with simple `{variable}`
-  expressions, under any upstream URI that forms a valid URL with the prefix. The URIs the gateway
-  lists are unchanged.
+  expressions, under any upstream URI that forms a valid URL with the prefix. Those URIs are listed
+  as before.
 - **`@nest-mcp/common`**: `matchUriTemplate` reads the literal text of a template as written. A
   `.`, `+` or `(` in a template used to be treated as regular-expression syntax, so
   `reports://{year}.csv` also matched `reports://2024Xcsv` and a template containing `+` or
   parentheses matched nothing or extracted the wrong variables.
-- A declared URI that is not a valid URL (for the gateway: a prefix that is not a valid URI
-  scheme, such as `back_office`, or an upstream URI like `urn:isbn:123`) still cannot be read. The
-  read now fails with `-32602` and a message naming the reason instead of `-32603 Invalid URL`,
-  and the gateway warns at startup about a prefix that cannot be a URI scheme.
+- A server's own resource declared under a URI that is not a valid URL still cannot be read. The
+  read now fails with `-32602` and a message naming the reason instead of `-32603 Invalid URL`.
