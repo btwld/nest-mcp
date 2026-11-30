@@ -1,5 +1,114 @@
 # @nest-mcp/auth
 
+## 2.0.0
+
+### Major Changes
+
+- 4ddbd56: First stable release of the 2.x line. The packages build on the v2 MCP TypeScript SDK, implement the `2026-07-28` protocol revision, target NestJS 12 and Node.js 22.13 or newer, and are ESM-only. From this release the line follows Semantic Versioning: no breaking changes to the public API within 2.x.
+
+  The 1.x line stays available under a `1` version range (`@nest-mcp/server@1`, `@nest-mcp/client@1`, `@nest-mcp/gateway@1`). 2.x has a different package layout and API, so moving to it is a migration rather than an in-place upgrade.
+
+### Minor Changes
+
+- fea134c: Expose the synchronous guarded host policy from `@nest-mcp/auth/cimd` so hosts can apply the SDK's
+  canonical scheme, host-allowlist, and address rules before performing durable work. Guarded fetch
+  leases now preserve the admission-time `allowQuery` policy instead of permitting query strings for
+  every admitted endpoint.
+- fea134c: Add `@nest-mcp/auth`, a framework-neutral OAuth toolkit for MCP resource servers, and wire it into
+  the Nest adapter through a per-server `oauth` option group (Phase 1 of the authorization-server
+  proxy roadmap).
+
+  - **`@nest-mcp/auth`**: Client ID Metadata Document resolution (SEP-991) with strict URL admission,
+    document validation against `@modelcontextprotocol/core` schemas, and an SSRF-hardened `node:https`
+    fetcher that pins DNS at connect time (no `undici` dependency); a bounded, TTL-first
+    `McpOAuthStore` contract that maps onto Redis primitives, plus a capacity-rejecting in-memory
+    implementation; an asymmetric-by-default (EdDSA/ES256, HS256 for dev) JWT key ring, issuer, and
+    verifier with JWKS publication and algorithm pinning; `createMcpProxyTokenVerifier` and
+    `createJwksTokenVerifier` (`OAuthTokenVerifier`); and a token-free principal-claims projection.
+    Subpaths `./cimd`, `./stores`, and `./testing`; `jose` is an optional peer needed only for JWKS
+    verification.
+  - **`@nest-mcp/server`**: `McpResourceServer` gains an optional fail-closed `anonymous` policy,
+    consulted only after bearer verification refuses a request.
+  - **`@nest-mcp/nestjs`**: `McpNestServerDefinition.oauth.resource` composes `McpResourceServer` bearer
+    verification and RFC 9728/8414 metadata around the HTTP handler using injected provider tokens
+    (`verifier`, optional `anonymous`), exposed via `McpRuntimeService.composeHttpHandler()` and the
+    HTTP controller's default composition seam.
+
+  Adds the OAuth 2.1 **authorization-server proxy** in front of a real upstream IdP: `@nest-mcp/auth`
+  gains `McpOAuthProxy` (authorize → consent → callback → token, refresh rotation with reuse
+  detection, two-tier PKCE, RFC 8707 resource binding, RFC 9207 `iss` validation via the client SDK),
+  `createMcpOAuthRouter`, `McpOAuthServer`, `McpUpstreamAdapter` over the official client OAuth
+  helpers, provider presets (`googleUpstream`/`githubUpstream`/`azureUpstream`/`genericUpstream`), a
+  bounded `McpMemoryOAuthStore`, and an SSRF-guarded `createSsrfGuardedFetch`. `@nest-mcp/nestjs` adds the
+  `oauth.proxy` option group (all extensibility via provider tokens — no key material in options),
+  `McpOAuthControllerFor` (explicit per-endpoint routes, dispatch by handler identity), and
+  `McpOAuthService.upstreamTokens()` for gateway user-delegation. The proxy holds upstream tokens
+  server-side and mints its own EdDSA/ES256 access tokens, so the downstream MCP client never receives
+  an upstream credential. Adversarially reviewed (56-agent workflow); all confirmed findings fixed
+  before merge.
+
+- fea134c: Add durable/encrypted OAuth storage and RFC 8693 token exchange to the authorization-server proxy.
+
+  - **Encrypted store decorator** (`withEncryptedValues`): AES-256-GCM at rest with a 12-byte IV and an
+    AEAD binding of `version|keyId|storageKey`, so a record cannot be relocated to a different key or
+    storage slot. Multi-key rotation (first key writes, all decrypt); an unknown key id or failed tag
+    surfaces as a missing record — never plaintext, never a thrown error.
+  - **Disk store** (`McpDiskOAuthStore`): single-node filesystem persistence with per-record TTL,
+    atomic writes, a cross-process atomic `take` via `rename`, path-traversal- and collision-safe key
+    hashing, and a `sweep()` maintenance pass. Compose it under `withEncryptedValues` for
+    confidentiality at rest.
+  - **RFC 8693 token exchange**: `McpOAuthProxy` handles
+    `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` as its own STS — a confidential,
+    authenticated client exchanges a proxy-minted `subject_token` for a new access token scoped to a
+    configured `resource` with a subset of the grant's scopes (no refresh token). Advertised in
+    authorization-server metadata.
+
+  Retires the "persistent OAuth token stores" and "token exchange" items from the CHANGELOG roadmap.
+  Adversarially reviewed (18 confirmed findings, incl. a disk `setIfAbsent` race, a token-exchange
+  scope re-widening, and an exchange-chain lifetime extension); all fixed before merge — the disk store
+  now serializes same-key writers and uses `link`-based creation, encrypted values pin a 128-bit auth
+  tag and offer a fail-closed `strict` mode, and exchange binds scope to the presented token, clamps
+  the issued token's lifetime to the subject token's, and keeps the target within the grant's resource.
+
+- fea134c: Add a transport-grade streaming SSRF-guarded fetch and give the existing guarded transports an
+  exact host allowlist and a loopback-http door.
+
+  `createStreamingSsrfGuardedFetch` is a complete `FetchLike` — it drops into
+  `McpHttpClientTransportDefinition.fetch` with no cast — that keeps the connect-time DNS pinning,
+  blocked-range predicate, SNI pinning, and forced `accept-encoding: identity` of
+  `createSsrfGuardedFetch` while handing back a live `ReadableStream`, which is what a long-lived
+  `text/event-stream` MCP session needs and the buffering fetch structurally cannot serve. Redirects
+  are manual by construction and any 3xx is rejected. `maxResponseBytes` (4 MiB) meters ordinary
+  bodies as a running total and against a declared `Content-Length`; `text/event-stream` swaps it for
+  a per-event `maxSseEventBytes` budget (1 MiB, CR/LF/CRLF framing, reset at each blank line) with no
+  total cap, plus an `idleTimeoutMs` gap between bytes. A violation errors the stream and destroys the
+  connection. Zero new runtime dependencies — it is built on `node:https`/`node:http` like the
+  existing guarded fetch.
+
+  `admitMcpHttpEndpoint` and `openGuardedFetch` split admission from the connection so a host can
+  reject an endpoint before decrypting the credential it would have sent; the lease replays only the
+  answers pinned at admission and confines every request to the admitted origin.
+
+  `createSsrfGuardedFetch` and `createNodeDocumentFetcher` gain the shared `allowedHosts` (exact match
+  after normalization) and `allowLoopbackHttp` (permits `http:` only to a host whose every resolved
+  address is loopback) options; both are fail-closed, so existing callers see no behavior change.
+  Also exported: `normalizeGuardedHost`, `isLoopbackAddress`, `McpGuardedHostPolicyOptions`,
+  `McpResolvedAddress`, and the `MCP_STREAM_*` fence constants. `McpDocumentFetchFailure` gains a
+  `host-not-allowed` reason, which CIMD resolution maps to the existing `host-not-allowed` failure.
+
+### Patch Changes
+
+- fea134c: Keep `McpDiskOAuthStore.setIfAbsent` single-winner when several store instances or processes replace the same expired record. Expired records are now removed only under an exclusive per-record lock file, after re-reading them, so one instance can no longer unlink a replacement another instance just wrote. `get` and `sweep` remove expired records the same way, and `sweep` reclaims a lock left behind by a crashed holder after the orphan grace period.
+- fea134c: Match the IPv4 special-purpose exclusions of the guarded fetchers to their actual `/24` blocks (`192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `198.51.100.0/24`, `203.0.113.0/24`). The check previously compared only the first two octets and refused the whole surrounding `/16`, which made public hosts such as `192.0.78.24` unreachable even when explicitly allowed.
+- Updated dependencies [fea134c]
+- Updated dependencies [4ddbd56]
+- Updated dependencies [fea134c]
+- Updated dependencies [fea134c]
+- Updated dependencies [fea134c]
+- Updated dependencies [fea134c]
+  - @nest-mcp/server@2.0.0
+  - @nest-mcp/core@2.0.0
+
 ## 2.0.0-alpha.0
 
 ### Major Changes
