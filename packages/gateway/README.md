@@ -54,6 +54,7 @@ Tools from upstream servers are exposed with a prefix (`weather_forecast`, `sear
 ## Features
 
 - **Automatic prefixing** — tools, resources, and prompts are namespaced by upstream name
+- **Upstream authentication** — static credentials for the gateway and per-caller credentials for each downstream user
 - **Policy engine** — allow/deny/require-approval rules per tool or upstream
 - **Response caching** — TTL-based cache for tool results
 - **Request/response transforms** — custom hooks to rewrite calls

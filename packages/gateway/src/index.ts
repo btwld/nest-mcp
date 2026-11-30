@@ -6,7 +6,11 @@ export type { McpGatewayOptions, McpGatewayAsyncOptions } from './mcp-gateway.mo
 
 // Gateway service
 export { GatewayService, MCP_RESOURCE_NOT_FOUND_CODE } from './gateway.service';
-export type { GatewayCallToolResult, GatewayCallToolOptions } from './gateway.service';
+export type {
+  GatewayCallToolResult,
+  GatewayCallToolOptions,
+  GatewayUpstreamCallOptions,
+} from './gateway.service';
 export type {
   GatewayCompleteContext,
   GatewayReadResourceResult,
@@ -38,11 +42,26 @@ export type {
 
 // Upstream
 export { UpstreamManagerService } from './upstream/upstream-manager.service';
+export type { UpstreamCallForwarders } from './upstream/upstream-manager.service';
 export { HealthCheckerService } from './upstream/health-checker.service';
+export {
+  DEFAULT_CALLER_POOL_IDLE_TIMEOUT_MS,
+  DEFAULT_CALLER_POOL_MAX_SIZE,
+  UpstreamCredentialsError,
+  callerTokenPassthrough,
+} from './upstream/upstream-credentials';
+export type { ResolvedUpstreamCaller } from './upstream/upstream-credentials';
+export type { UpstreamClientLease } from './upstream/upstream-client-pool';
 export type {
+  UpstreamCaller,
+  UpstreamCallerContext,
+  UpstreamCallerCredentials,
+  UpstreamCallerCredentialsResolver,
+  UpstreamCallerPoolOptions,
   UpstreamChangeEvent,
   UpstreamChangeListener,
   UpstreamConfig,
+  UpstreamCredentials,
   UpstreamListKind,
   UpstreamTransportType,
   UpstreamStatus,
