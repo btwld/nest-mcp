@@ -9,6 +9,7 @@ import { ResponseCacheService } from './cache/response-cache.service';
 import { GatewayService } from './gateway.service';
 import { McpGatewayModule } from './mcp-gateway.module';
 import { PolicyEngineService } from './policies/policy-engine.service';
+import type { PolicyContext } from './policies/policy.interface';
 import { PromptAggregatorService } from './routing/prompt-aggregator.service';
 import { ResourceAggregatorService } from './routing/resource-aggregator.service';
 import { ResourceTemplateAggregatorService } from './routing/resource-template-aggregator.service';
@@ -506,6 +507,110 @@ describe('McpGatewayModule bootstrap and upstream sync', () => {
     });
   });
 
+  describe('policy context', () => {
+    /** Calls the proxied tool with the given execution context and returns the policy context it passed on. */
+    const policyContextFor = async (overrides: Record<string, unknown>) => {
+      gatewayService.listTools.mockResolvedValue([tool('up_a')]);
+      gatewayService.callTool.mockResolvedValue({ content: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getTool('up_a');
+      await registered?.instance?.[registered.methodName]({}, ctx(overrides));
+
+      return gatewayService.callTool.mock.calls[0][2];
+    };
+
+    it('passes the user id, roles and scopes of the caller', async () => {
+      const context = await policyContextFor({
+        user: { id: 'alice', roles: ['developer'], scopes: ['tools:write'] },
+      });
+
+      expect(context).toEqual({
+        userId: 'alice',
+        roles: ['developer'],
+        scopes: ['tools:write'],
+      });
+    });
+
+    it('leaves out what the caller does not have', async () => {
+      const context = await policyContextFor({ user: { id: 'alice' } });
+
+      expect(context).toEqual({ userId: 'alice' });
+    });
+
+    it('takes the scopes from the verified token when the user has none', async () => {
+      const context = await policyContextFor({
+        user: { id: 'alice', roles: ['developer'] },
+        authInfo: { token: 't', clientId: 'app', scopes: ['tools:read'] },
+      });
+
+      expect(context).toEqual({
+        userId: 'alice',
+        roles: ['developer'],
+        scopes: ['tools:read'],
+      });
+    });
+
+    it('prefers the scopes of the user over the scopes of the token', async () => {
+      const context = await policyContextFor({
+        user: { id: 'alice', scopes: ['tools:write'] },
+        authInfo: { token: 't', clientId: 'app', scopes: ['tools:read'] },
+      });
+
+      expect(context).toEqual({ userId: 'alice', scopes: ['tools:write'] });
+    });
+
+    it('passes the scopes of the token for a caller without a user', async () => {
+      const context = await policyContextFor({
+        authInfo: { token: 't', clientId: 'app', scopes: ['tools:read'] },
+      });
+
+      expect(context).toEqual({ scopes: ['tools:read'] });
+    });
+
+    it('passes no policy context for an anonymous caller', async () => {
+      expect(await policyContextFor({})).toBeUndefined();
+    });
+
+    it('lets a rule with roles, scopes and userMatch decide a proxied call', async () => {
+      const policyEngine = new PolicyEngineService();
+      policyEngine.configure({
+        defaultEffect: 'allow',
+        rules: [
+          {
+            pattern: 'up_*',
+            effect: 'deny',
+            roles: ['contractor'],
+            scopes: ['tools:read'],
+            userMatch: 'ext-*',
+          },
+        ],
+      });
+      gatewayService.listTools.mockResolvedValue([tool('up_a')]);
+      gatewayService.callTool.mockImplementation(
+        async (name: string, _args: unknown, context?: PolicyContext) => ({
+          content: [{ type: 'text', text: policyEngine.evaluate(name, context).effect }],
+        }),
+      );
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getTool('up_a');
+      const call = async (overrides: Record<string, unknown>) => {
+        const result = await registered?.instance?.[registered.methodName]({}, ctx(overrides));
+        return result?.content[0].text;
+      };
+
+      expect(
+        await call({
+          user: { id: 'ext-7', roles: ['contractor'] },
+          authInfo: { token: 't', clientId: 'app', scopes: ['tools:read'] },
+        }),
+      ).toBe('deny');
+      expect(await call({ user: { id: 'alice', roles: ['developer'] } })).toBe('allow');
+      expect(await call({})).toBe('allow');
+    });
+  });
+
   describe('prompts', () => {
     it('registers upstream arguments and forwards the caller arguments unchanged', async () => {
       const prompt = {
@@ -819,7 +924,7 @@ describe('McpGatewayModule bootstrap and upstream sync', () => {
       expect(gatewayService.callTool).toHaveBeenCalledWith(
         'up_a',
         { x: 1 },
-        undefined,
+        { userId: 'alice', scopes: ['crm:read'] },
         (context as { signal: AbortSignal }).signal,
         undefined,
         undefined,

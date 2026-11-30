@@ -52,7 +52,7 @@ import { TaskAggregatorService } from './task/task-aggregator.service';
 
 // Policies
 import { PolicyEngineService } from './policies/policy-engine.service';
-import type { PoliciesConfig } from './policies/policy.interface';
+import type { PoliciesConfig, PolicyContext } from './policies/policy.interface';
 
 import type { CacheConfig } from './cache/cache.interface';
 // Cache
@@ -300,7 +300,7 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
         const result = await this.gatewayService.callTool(
           tool.name,
           args,
-          undefined,
+          this.policyContextOf(ctx),
           ctx.signal,
           ctx.createMessage,
           ctx.elicit,
@@ -473,6 +473,24 @@ export class McpGatewayModule implements OnApplicationBootstrap, OnModuleDestroy
       methodName: 'complete',
       instance: handlerObj,
     });
+  }
+
+  /**
+   * The caller of a proxied tool call as the policy engine sees it, so that
+   * rules with `roles`, `scopes` or `userMatch` apply to it. Scopes come from
+   * the user, or from the verified token when the user has none. `undefined`
+   * for a caller the gateway knows nothing about.
+   */
+  private policyContextOf(ctx: McpExecutionContext): PolicyContext | undefined {
+    const userId = ctx.user?.id;
+    const roles = ctx.user?.roles;
+    const scopes = ctx.user?.scopes ?? ctx.authInfo?.scopes;
+    if (userId === undefined && roles === undefined && scopes === undefined) return undefined;
+    return {
+      ...(userId !== undefined ? { userId } : {}),
+      ...(roles !== undefined ? { roles } : {}),
+      ...(scopes !== undefined ? { scopes } : {}),
+    };
   }
 
   /**
