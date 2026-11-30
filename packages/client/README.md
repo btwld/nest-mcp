@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@nest-mcp/client.svg)](https://www.npmjs.com/package/@nest-mcp/client)
 [![npm downloads](https://img.shields.io/npm/dm/@nest-mcp/client.svg)](https://www.npmjs.com/package/@nest-mcp/client)
-[![License](https://img.shields.io/npm/l/@nest-mcp/client)](https://github.com/btwld/nest-mcp/blob/main/LICENSE)
+[![License](https://img.shields.io/npm/l/@nest-mcp/client)](https://github.com/btwld/nest-mcp/blob/v1/LICENSE)
 [![CI](https://github.com/btwld/nest-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/btwld/nest-mcp/actions/workflows/ci.yml)
 
 NestJS module for connecting to and consuming [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers with typed injection, notifications, health checks, and reconnection support.
@@ -72,7 +72,7 @@ export class MyService {
 
 ## Documentation
 
-Full documentation: [github.com/btwld/nest-mcp/docs/client](https://github.com/btwld/nest-mcp/blob/main/docs/client/README.md)
+Full documentation: [github.com/btwld/nest-mcp/docs/client](https://github.com/btwld/nest-mcp/blob/v1/docs/client/README.md)
 
 ## License
 
