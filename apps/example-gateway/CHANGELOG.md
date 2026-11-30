@@ -1,5 +1,12 @@
 # @nest-mcp/example-gateway
 
+## 0.1.24
+
+### Patch Changes
+
+- Updated dependencies [3118b4c]
+  - @nest-mcp/gateway@1.1.0
+
 ## 0.1.23
 
 ### Patch Changes
