@@ -127,6 +127,37 @@ describe('ResourceAggregatorService', () => {
       ]);
     });
 
+    it('keeps the fallback URIs of one upstream apart from the URIs of an unprefixed one', async () => {
+      upstreamManager.getAllNames.mockReturnValue(['catalog', 'plain']);
+      upstreamManager.getClient.mockImplementation((name: string) => ({
+        listResources: vi.fn().mockResolvedValue({
+          resources:
+            name === 'catalog'
+              ? [{ uri: 'urn:isbn:1', name: 'book' }]
+              : [
+                  // What another gateway lists for its own `catalog` upstream.
+                  { uri: 'gateway:catalog:urn%3Aisbn%3A1', name: 'nested book' },
+                  { uri: 'gateway:status', name: 'status' },
+                ],
+        }),
+      }));
+      router.getPrefixForUpstream.mockImplementation((name: string) =>
+        name === 'catalog' ? 'catalog' : '',
+      );
+
+      const resources = await service.aggregateAll();
+
+      expect(resources.map((r) => [r.uri, r.originalUri, r.upstreamName])).toEqual([
+        ['gateway:catalog:urn%3Aisbn%3A1', 'urn:isbn:1', 'catalog'],
+        [
+          'gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A1',
+          'gateway:catalog:urn%3Aisbn%3A1',
+          'plain',
+        ],
+        ['gateway:status', 'gateway:status', 'plain'],
+      ]);
+    });
+
     it('should use raw URI when no prefix exists', async () => {
       upstreamManager.getAllNames.mockReturnValue(['files']);
       upstreamManager.getClient.mockReturnValue({

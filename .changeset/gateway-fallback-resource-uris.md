@@ -20,11 +20,15 @@ exactly as before. The affected URIs:
   space. Other resources of the same upstream keep `catalog://`.
 - Resources of an upstream with an empty prefix whose URI is not a valid URL by itself, such as
   the relative reference `users/42`, which becomes `gateway::users%2F42`.
+- Resources of an upstream with an empty prefix whose URI is itself a fallback URI, which is what
+  another gateway behind this one lists: `gateway:catalog:urn%3Aisbn%3A1` becomes
+  `gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A1`, so it cannot be mistaken for a resource of
+  this gateway's own `catalog` upstream. Other URIs under a `gateway:` scheme are unchanged.
 
 A client that selects resources by `{prefix}://` has to match `gateway:{prefix}:` as well.
 
 The fallback form is a valid URL that a URL parser returns unchanged, and it never equals a URI of
-the normal form, which always contains `://`. In a template the literal text is encoded and the
+the normal form, which always contains `://` or, for an empty prefix, is never a fallback URI. In a template the literal text is encoded and the
 expressions are kept, so `gateway:catalog:urn%3Aisbn%3A{isbn}` expands like any other template. A
 template keeps its listed form when URIs under it can be valid URLs (`crm://item:{id}` stays,
 since a numeric `id` reads as a port). The `uri` of the contents in a read result follows the

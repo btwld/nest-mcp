@@ -96,6 +96,34 @@ describe('ResourceTemplateAggregatorService', () => {
       ]);
     });
 
+    it('keeps the fallback templates of one upstream apart from those of an unprefixed one', async () => {
+      upstreamManager.getAllNames.mockReturnValue(['catalog', 'plain']);
+      upstreamManager.getClient.mockImplementation((name: string) => ({
+        listResourceTemplates: vi.fn().mockResolvedValue({
+          resourceTemplates: [
+            name === 'catalog'
+              ? { uriTemplate: 'urn:isbn:{isbn}', name: 'book' }
+              : // What another gateway lists for its own `catalog` upstream.
+                { uriTemplate: 'gateway:catalog:urn%3Aisbn%3A{isbn}', name: 'nested book' },
+          ],
+        }),
+      }));
+      router.getPrefixForUpstream.mockImplementation((name: string) =>
+        name === 'catalog' ? 'catalog' : '',
+      );
+
+      const templates = await service.aggregateAll();
+
+      expect(templates.map((t) => [t.uriTemplate, t.originalUriTemplate, t.upstreamName])).toEqual([
+        ['gateway:catalog:urn%3Aisbn%3A{isbn}', 'urn:isbn:{isbn}', 'catalog'],
+        [
+          'gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A{isbn}',
+          'gateway:catalog:urn%3Aisbn%3A{isbn}',
+          'plain',
+        ],
+      ]);
+    });
+
     it('should use raw uriTemplate when no prefix exists', async () => {
       upstreamManager.getAllNames.mockReturnValue(['files']);
       upstreamManager.getClient.mockReturnValue({

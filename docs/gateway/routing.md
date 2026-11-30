@@ -131,7 +131,7 @@ The rules of the fallback form:
 
 - The prefix and the upstream URI are each encoded with `encodeURIComponent`, so the only `:` characters left are the two separators and the URI contains no `/`. Decoding the two parts gives back the prefix and the upstream URI.
 - It is a valid URL for every prefix and every upstream URI, and a URL parser returns it unchanged, so there is a single spelling to send. Read it exactly as it is listed.
-- It cannot be confused with a URI of the normal form: those always contain `://`, also for an upstream whose prefix is literally `gateway` (`gateway://file:///data.json`).
+- It cannot be confused with a URI of the normal form: those always contain `://`, also for an upstream whose prefix is literally `gateway` (`gateway://file:///data.json`). An upstream with an empty prefix has no `://` in front of its URIs; see the details below for how its URIs are kept apart.
 - In a template, the literal text is encoded and the expressions are kept as written. A client expands `gateway:catalog:urn%3Aisbn%3A{isbn}` like any other template, and the gateway reads the upstream template `urn:isbn:{isbn}` with the same variables.
 - The `uri` of the contents in a `resources/read` result follows the same rule as the lists.
 
@@ -140,7 +140,9 @@ To keep every resource of an upstream under `{prefix}://`, give the upstream a p
 Details worth knowing:
 
 - A template keeps the normal form when URIs under it can be valid URLs. `crm://item:{id}` (upstream `item:{id}`) stays as it is, because a numeric `id` reads as a port; under that template a non-numeric `id` is still refused with `-32602` and a message saying the URI is not a valid URL.
-- An upstream with an empty prefix (`toolPrefix: ''`) lists its URIs unchanged. One that is not a valid URL by itself, such as the relative reference `users/42`, is listed as `gateway::users%2F42`.
+- An upstream with an empty prefix (`toolPrefix: ''`) lists its URIs unchanged, with two exceptions that are listed in the fallback form of the empty prefix, `gateway::{upstream URI}`:
+  - A URI that is not a valid URL by itself, such as the relative reference `users/42`, is listed as `gateway::users%2F42`.
+  - A URI that is itself a fallback URI (`gateway:`, an encoded part, `:`, an encoded part), which is what an upstream that is another gateway lists. `gateway:catalog:urn%3Aisbn%3A1` is listed as `gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A1`, so it cannot take the place of this gateway's own `catalog` upstream. Other URIs under a `gateway:` scheme, such as `gateway:status` or `gateway://host/path`, are listed unchanged. The same applies to templates.
 - In the fallback form, literal text and variable values are percent-encoded alike. Under a template with several variables, such as `gateway:crm:pairs%3A{a}%2F{b}` (upstream `pairs:{a}/{b}`), a value that contains the text between the variables (`/` here) is read as part of the first variable.
 
 ### Resource template expressions

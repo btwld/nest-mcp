@@ -593,6 +593,13 @@ describe('GatewayService', () => {
         'catalog://profile://other',
       ],
       ['gateway::users%2F42', 'users/42', '', 'profile://other'],
+      // An unprefixed upstream URI that is itself a fallback URI.
+      [
+        'gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A1',
+        'gateway:catalog:urn%3Aisbn%3A1',
+        '',
+        'profile://other',
+      ],
     ])(
       'reads the fallback URI %s as %s upstream',
       async (gatewayUri, upstreamUri, prefix, otherGatewayUri) => {

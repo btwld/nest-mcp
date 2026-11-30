@@ -77,6 +77,61 @@ describe('gateway resource URIs', () => {
       expect(new URL('gateway::users%2F42').href).toBe('gateway::users%2F42');
     });
 
+    // Without a prefix nothing separates an upstream URI from the fallback
+    // form, so one that reads as a fallback URI is not passed through.
+    it.each([
+      ['gateway:catalog:urn%3Aisbn%3A1', 'gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A1'],
+      ['gateway::users%2F42', 'gateway::gateway%3A%3Ausers%252F42'],
+      ['gateway:catalog:x', 'gateway::gateway%3Acatalog%3Ax'],
+      // A URL parser reads these as `gateway:catalog:x` and `gateway:catalog:%C3%A9`.
+      ['GATEWAY:catalog:x', 'gateway::GATEWAY%3Acatalog%3Ax'],
+      [' gateway:catalog:x', 'gateway::%20gateway%3Acatalog%3Ax'],
+      ['gateway:catalog:\u00E9', 'gateway::gateway%3Acatalog%3A%C3%A9'],
+    ])('lists the unprefixed upstream URI %s as %s', (upstreamUri, expected) => {
+      for (const prefix of ['', undefined]) {
+        const uri = toGatewayResourceUri(prefix, upstreamUri);
+
+        expect(uri).toBe(expected);
+        expect(new URL(uri).href).toBe(uri);
+        expect(decodeURIComponent(uri.slice('gateway::'.length))).toBe(upstreamUri);
+      }
+    });
+
+    it.each([
+      'gateway:status',
+      'gateway://host/path',
+      'gateway:a:b:c',
+      'gateway:a:b/c',
+      'gateway:a:b?c',
+      'gateway:a:b#c',
+      'gateway:a:b c',
+      'gateway:catalog:urn%3aisbn',
+    ])('keeps the unprefixed upstream URI %s, which no fallback URI equals', (upstreamUri) => {
+      expect(toGatewayResourceUri('', upstreamUri)).toBe(upstreamUri);
+    });
+
+    it('never gives an unprefixed upstream the fallback URI of another upstream', () => {
+      const prefixes = ['catalog', 'back_office', 'gateway', '', 'a:b', 'my api'];
+      const upstreamUris = ['urn:isbn:1', 'users/42', 'x y', 'gateway:catalog:urn%3Aisbn%3A1', ''];
+      const fallback = new Set(
+        prefixes.flatMap((prefix) =>
+          upstreamUris.map((uri) => `${gatewayFallbackUriBase(prefix)}${encodeURIComponent(uri)}`),
+        ),
+      );
+
+      // Each of them as the URI of an upstream without a prefix.
+      const unprefixed = [...fallback].map((uri) => toGatewayResourceUri('', uri));
+
+      for (const uri of unprefixed) {
+        expect(uri.startsWith('gateway::gateway%3A')).toBe(true);
+        expect(new URL(uri).href).toBe(uri);
+      }
+      expect(new Set(unprefixed).size).toBe(fallback.size);
+      expect(toGatewayResourceUri('catalog', 'urn:isbn:1')).not.toBe(
+        toGatewayResourceUri('', 'gateway:catalog:urn%3Aisbn%3A1'),
+      );
+    });
+
     it('maps back to the prefix and the upstream URI', () => {
       const uri = toGatewayResourceUri('my api/v2', 'urn:isbn:978 0131103627?x=1#top');
       const [scheme, prefix, upstreamUri, ...rest] = uri.split(':');
@@ -172,6 +227,38 @@ describe('gateway resource URIs', () => {
     it('lists the upstream template itself without a prefix when it can form URLs', () => {
       expect(toGatewayResourceUriTemplate('', 'notes://{id}')).toBe('notes://{id}');
       expect(toGatewayResourceUriTemplate(undefined, 'urn:isbn:{isbn}')).toBe('urn:isbn:{isbn}');
+    });
+
+    it.each([
+      [
+        'gateway:catalog:urn%3Aisbn%3A{isbn}',
+        'gateway::gateway%3Acatalog%3Aurn%253Aisbn%253A{isbn}',
+      ],
+      ['gateway::users%2F{id}', 'gateway::gateway%3A%3Ausers%252F{id}'],
+      ['gateway:{prefix}:{uri}', 'gateway::gateway%3A{prefix}%3A{uri}'],
+      ['GATEWAY:catalog:{id}', 'gateway::GATEWAY%3Acatalog%3A{id}'],
+    ])('lists the unprefixed upstream template %s as %s', (uriTemplate, expected) => {
+      expect(toGatewayResourceUriTemplate('', uriTemplate)).toBe(expected);
+      expect(toGatewayResourceUriTemplate(undefined, uriTemplate)).toBe(expected);
+    });
+
+    it.each(['gateway:status/{id}', 'gateway://{id}', 'gateway:a:b:{c}', '{a}:{b}:{c}'])(
+      'keeps the unprefixed upstream template %s, which no fallback template equals',
+      (uriTemplate) => {
+        expect(toGatewayResourceUriTemplate('', uriTemplate)).toBe(uriTemplate);
+      },
+    );
+
+    it('reads the variables of an unprefixed template that is itself a fallback template', () => {
+      const upstreamTemplate = toGatewayResourceUriTemplate('catalog', 'urn:isbn:{isbn}');
+      const gatewayTemplate = toGatewayResourceUriTemplate('', upstreamTemplate);
+      const gatewayUri = expandUriTemplate(gatewayTemplate, { isbn: '9780131103627' });
+
+      expect(gatewayTemplate).not.toBe(upstreamTemplate);
+      expect(new URL(gatewayUri).href).toBe(gatewayUri);
+      expect(matchUriTemplate(gatewayTemplate, gatewayUri)?.params).toEqual({
+        isbn: '9780131103627',
+      });
     });
 
     it.each([
