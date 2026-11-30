@@ -57,6 +57,14 @@ weather_forecast:{"city":"London","days":"3"}
 
 Arguments are sorted by key to ensure consistent cache hits regardless of argument order.
 
+For an upstream that resolves [per-caller credentials](./upstreams.md#per-caller-credentials), a result obtained with a caller's credentials is stored under that caller's principal, so it is never served to another caller. The key gets a `|caller:"<principal>"` suffix:
+
+```
+crm_list_accounts:{"region":"emea"}|caller:"alice"
+```
+
+Calls that the resolver sends to the shared connection use the plain key.
+
 ## TTL resolution
 
 Per-tool rules are evaluated in order. The first rule whose `pattern` matches the tool name determines the TTL. If no rule matches, `defaultTtl` is used.
