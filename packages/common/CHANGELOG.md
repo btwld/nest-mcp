@@ -1,5 +1,12 @@
 # @nest-mcp/common
 
+## 1.1.1
+
+### Patch Changes
+
+- 12c9b78: Point the README documentation and license links at the `v1` branch, where the 1.x line is now
+  maintained.
+
 ## 1.1.0
 
 ### Minor Changes

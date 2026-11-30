@@ -1,5 +1,13 @@
 # @nest-mcp/playground
 
+## 0.1.20
+
+### Patch Changes
+
+- Updated dependencies [12c9b78]
+  - @nest-mcp/server@1.1.1
+  - @nest-mcp/common@1.1.1
+
 ## 0.1.19
 
 ### Patch Changes
