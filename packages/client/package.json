@@ -1,6 +1,6 @@
 {
   "name": "@nest-mcp/client",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "NestJS MCP Client - Connect to and consume MCP servers from NestJS",
   "license": "BSD-3-Clause",
   "main": "./dist/index.js",
