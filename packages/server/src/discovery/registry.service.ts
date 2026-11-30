@@ -50,11 +50,15 @@ export interface TaskHandlerConfig {
  * `scopedToken` is the injection token the provider is registered under when
  * it differs from the class (`{ provide: 'TOKEN', useClass }`) — Nest resolves
  * by token, so the class alone would not be found.
+ * `inquirerId` is the id of the Nest instance wrapper that owns the provider,
+ * whatever its scope. Nest creates transient-scoped enhancers once per owning
+ * wrapper and only hands them back to a caller that names that wrapper.
  */
 export interface ProviderBinding {
   instance?: Record<string, unknown>;
   scopedTarget?: Type<unknown>;
   scopedToken?: InjectionToken;
+  inquirerId?: string;
 }
 
 export interface RegisteredTool extends ToolMetadata, ProviderBinding {}
@@ -123,12 +127,14 @@ export class McpRegistryService {
 
   /**
    * Scan a provider instance for decorated methods and register them.
+   * `inquirerId` is the id of the instance wrapper that owns the provider.
    */
-  registerProvider(instance: unknown): void {
+  registerProvider(instance: unknown, inquirerId?: string): void {
     if (!instance || !(instance as Record<string, unknown>).constructor) return;
 
     this.scanPrototype(Object.getPrototypeOf(instance), {
       instance: instance as Record<string, unknown>,
+      ...(inquirerId !== undefined ? { inquirerId } : {}),
     });
   }
 
@@ -137,11 +143,12 @@ export class McpRegistryService {
    * boot, so capabilities are bound to the class and resolved per call by the
    * executor via `ModuleRef.resolve`.
    */
-  registerProviderClass(target: Type<unknown>, token?: InjectionToken): void {
+  registerProviderClass(target: Type<unknown>, token?: InjectionToken, inquirerId?: string): void {
     if (typeof target !== 'function' || !target.prototype) return;
     this.scanPrototype(target.prototype, {
       scopedTarget: target,
       ...(token !== undefined && token !== target ? { scopedToken: token } : {}),
+      ...(inquirerId !== undefined ? { inquirerId } : {}),
     });
   }
 

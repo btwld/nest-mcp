@@ -54,18 +54,28 @@ class PlainClass {
 interface WrapperMock {
   instance: unknown;
   metatype?: unknown;
+  id?: string;
 }
 
 function makeModulesContainer(
   modules: Array<{
-    providers: Array<{ key: string | symbol; instance: unknown; metatype?: unknown }>;
+    providers: Array<{
+      key: string | symbol;
+      instance: unknown;
+      metatype?: unknown;
+      id?: string;
+    }>;
   }>,
 ): Map<string, { providers: Map<string | symbol, WrapperMock> }> {
   const container = new Map<string, { providers: Map<string | symbol, WrapperMock> }>();
   for (let i = 0; i < modules.length; i++) {
     const providerMap = new Map<string | symbol, WrapperMock>();
     for (const p of modules[i].providers) {
-      providerMap.set(p.key, { instance: p.instance, metatype: p.metatype });
+      providerMap.set(p.key, {
+        instance: p.instance,
+        metatype: p.metatype,
+        ...(p.id !== undefined ? { id: p.id } : {}),
+      });
     }
     container.set(`module-${i}`, { providers: providerMap });
   }
@@ -318,6 +328,34 @@ describe('McpScannerService', () => {
       const tool = registry.getTool('getWeather');
       expect(tool?.scopedTarget).toBe(WeatherTool);
       expect(tool?.scopedToken).toBe('WEATHER_TOOLS');
+    });
+
+    it('keeps the id of the wrapper that owns a scoped provider', () => {
+      const container = makeModulesContainer([
+        {
+          providers: [
+            { key: WeatherTool, instance: undefined, metatype: WeatherTool, id: 'wrapper-1' },
+          ],
+        },
+      ]);
+      const registry = new McpRegistryService();
+      const scanner = makeScanner(container, 'any-server', registry);
+      scanner.onModuleInit();
+
+      expect(registry.getTool('getWeather')?.inquirerId).toBe('wrapper-1');
+    });
+
+    it('keeps the id of the wrapper that owns a singleton provider', () => {
+      const container = makeModulesContainer([
+        { providers: [{ key: WeatherTool, instance: new WeatherTool(), id: 'wrapper-2' }] },
+      ]);
+      const registry = new McpRegistryService();
+      const scanner = makeScanner(container, 'any-server', registry);
+      scanner.onModuleInit();
+
+      const tool = registry.getTool('getWeather');
+      expect(tool?.instance).toBeInstanceOf(WeatherTool);
+      expect(tool?.inquirerId).toBe('wrapper-2');
     });
 
     it('ignores instance-less wrappers whose metatype has no MCP decorators', () => {
