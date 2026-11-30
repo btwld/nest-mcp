@@ -997,6 +997,34 @@ describe('McpGatewayModule bootstrap and upstream sync', () => {
       );
     });
 
+    it('passes the caller of a resource template read whose URI parsing rewrote', async () => {
+      enableFor('up');
+      gatewayService.listResourceTemplates.mockResolvedValue([
+        {
+          uriTemplate: 'up://notes://{id}',
+          name: 'note',
+          upstreamName: 'up',
+          originalUriTemplate: 'notes://{id}',
+        },
+      ]);
+      gatewayService.readResourceTemplate.mockResolvedValue({ contents: [] });
+      await mod.onApplicationBootstrap();
+
+      const registered = registry.getResourceTemplate('up://notes://{id}');
+      const context = callerContext();
+      await registered?.instance?.[registered.methodName](
+        new URL('up://notes://7'),
+        { id: '7' },
+        context,
+      );
+
+      expect(gatewayService.readResourceTemplate).toHaveBeenCalledWith(
+        'up://notes://7',
+        (context as { signal: AbortSignal }).signal,
+        { caller },
+      );
+    });
+
     it('passes the caller of a completion, taken from the request context', async () => {
       enableFor('up');
       const requestContext = { getContext: vi.fn().mockReturnValue(callerContext()) };
