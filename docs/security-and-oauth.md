@@ -237,6 +237,51 @@ Load-bearing invariants (each covered by tests):
 The upstream tokens behind a verified access token are reachable via `McpOAuthService.upstreamTokens`
 — the credential source for a gateway's user-delegated upstream calls.
 
+**Host-managed sign-in.** Some hosts sign users in with something a browser cannot be redirected to
+as an OAuth authorization server: a client-side identity SDK, a session-cookie login, an enterprise portal.
+Configure `hostSignIn` instead of `upstream` (`oauth.proxy.hostSignIn` in Nest, a provider whose
+`getHostSignIn()` returns the options):
+
+```ts
+const hostSignIn: McpHostSignInOptions = {
+	issuer: "https://securetoken.google.com/my-project", // the account namespace
+	subject: "verbatim", // optional; see below
+	signInUrl: ({ transactionId }) =>
+		`https://console.example.com/oauth/sign-in?transaction=${transactionId}`,
+	confirmAccount: async ({ accountId, signedInAt }) => accountIsStillActive(accountId, signedInAt),
+};
+```
+
+1. `/oauth/authorize` and the consent screen run as usual (the session-binding cookie is set, the
+   consent POST is CSRF- and same-origin-checked).
+2. An approved consent marks the transaction consented and redirects to `signInUrl` instead of an
+   upstream `/authorize`.
+3. The host's page signs the user in, and the host's own authenticated endpoint calls
+   `proxy.completeHostSignIn({ transactionId, accountId, signedInAt })` (in Nest,
+   `McpOAuthService.completeHostSignIn(serverName, …)`). It refuses an unknown, expired or
+   unconsented transaction (`McpHostSignInError`), and otherwise stores a single-use sign-in code
+   (only its SHA-256) bound to the transaction and returns the callback URL carrying it.
+4. The browser navigates to that URL. `/oauth/callback` verifies the transaction's session-binding
+   cookie before it consumes anything, then consumes the transaction and the code; a code from
+   another transaction, a replayed code, or an unconsented transaction ends in `access_denied` at the
+   client's redirect URI. So a sign-in completed for someone else's transaction is useless without
+   that browser's cookie.
+
+The client↔proxy PKCE leg, single-use codes and refresh handles, and family revocation are unchanged;
+there is no upstream PKCE leg and no upstream tokens (`McpGrantRecord.upstream` is absent, and the
+grant records the account instead). The subject is pseudonymized as for an upstream IdP unless
+`subject: "verbatim"`, which puts the host's account id in `sub`: use it only when the host is its own
+identity provider, its account ids are opaque (never an email), and its resource server must map a
+token to the account. `confirmAccount` runs before every refresh-token redemption: `false` revokes the
+grant (its live access tokens are denied by `gid`), and a thrown error answers
+`temporarily_unavailable` and restores the refresh handle. Without it, a grant keeps refreshing until
+it expires, since there is no upstream refresh to fail.
+
+The consent page's CSP lists the consent post's redirect targets (the sign-in page or upstream
+authorization endpoint, and the client's redirect URI) in `form-action`, because browsers apply that
+directive to redirects after a form submission. A custom consent renderer receives them as
+`navigationTargets`.
+
 **Durable, encrypted storage.** `McpOAuthStore` implementations compose: wrap any store with
 `withEncryptedValues({ keys })` for AES-256-GCM at rest (a 128-bit tag pinned at decrypt, and AEAD
 additional data binding each ciphertext to its key id and storage key, so records cannot be

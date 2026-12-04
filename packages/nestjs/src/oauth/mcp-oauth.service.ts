@@ -1,5 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { AuthInfo } from "@modelcontextprotocol/server";
+import type { McpHostSignInCompletion } from "@nest-mcp/auth";
+import { McpModuleError } from "../mcp.errors.ts";
 import { McpRuntimeService } from "../mcp-runtime.service.ts";
 
 /**
@@ -16,6 +18,27 @@ export class McpOAuthService {
 	 * `AuthInfo` (via its `gid` claim). Returns `undefined` when the server has
 	 * no proxy, the token carries no grant id, or the grant has been revoked.
 	 */
+	/**
+	 * Host-managed sign-in (`oauth.proxy.hostSignIn`): once the host has
+	 * authenticated the user for a transaction, returns the proxy callback URL
+	 * the browser must navigate to. Throws `McpHostSignInError` for an unknown,
+	 * expired or unconsented transaction, and `McpModuleError` when the server
+	 * has no proxy.
+	 */
+	async completeHostSignIn(
+		serverName: string,
+		completion: McpHostSignInCompletion,
+	): Promise<{ readonly redirectTo: string }> {
+		const proxy = this.runtimeService.oauthProxy(serverName);
+		if (proxy === undefined) {
+			throw new McpModuleError(
+				"INVALID_OPTIONS",
+				`MCP server "${serverName}" has no oauth.proxy configured.`,
+			);
+		}
+		return proxy.completeHostSignIn(completion);
+	}
+
 	async upstreamTokens(
 		serverName: string,
 		authInfo: Readonly<AuthInfo>,

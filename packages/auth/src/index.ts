@@ -58,6 +58,14 @@ export type {
 	McpUpstreamSubjectResolver,
 } from "./proxy/mcp-oauth-proxy.ts";
 export type { McpOAuthClient, McpOAuthClientResolver } from "./proxy/http.ts";
+export { McpHostSignInError } from "./proxy/host-sign-in.ts";
+export type {
+	McpHostAccountCheck,
+	McpHostSignInCompletion,
+	McpHostSignInFailure,
+	McpHostSignInOptions,
+	McpHostSignInUrlInput,
+} from "./proxy/host-sign-in.ts";
 export { renderDefaultConsent } from "./proxy/consent.ts";
 export type { McpConsentRenderer, McpConsentViewModel } from "./proxy/consent.ts";
 export { createMcpOAuthRouter } from "./mcp-oauth-router.ts";

@@ -18,6 +18,12 @@ import type { McpOAuthStore } from "../stores/store.types.ts";
 import type { McpUpstreamAdapter } from "../upstream/mcp-oauth-upstream.ts";
 import { renderDefaultConsent } from "./consent.ts";
 import type { McpConsentRenderer } from "./consent.ts";
+import { McpHostSignInError } from "./host-sign-in.ts";
+import type {
+	McpHostSignInCompletion,
+	McpHostSignInOptions,
+	McpHostSignInRecord,
+} from "./host-sign-in.ts";
 import { isS256Method, isValidS256Challenge, verifyPkceS256 } from "./pkce.ts";
 import { verifyClientSecret } from "./client-secret.ts";
 import { decodeRecord, encodeRecord, issuerFingerprint, recordKey } from "./records.ts";
@@ -84,7 +90,10 @@ export interface McpOAuthProxyOptions {
 	readonly scopesSupported?: readonly string[];
 	readonly signingKeys: McpTokenKeyRing;
 	readonly secrets: McpOAuthSecretKeyring;
-	readonly upstream: McpUpstreamAdapter;
+	/** The upstream OAuth/OIDC IdP the browser is redirected to. Exactly one of `upstream` and `hostSignIn`. */
+	readonly upstream?: McpUpstreamAdapter;
+	/** Host-managed sign-in on the host's own page, for hosts without a redirectable IdP. */
+	readonly hostSignIn?: McpHostSignInOptions;
 	readonly stateStore: McpOAuthStore;
 	/** Defaults to `stateStore`. */
 	readonly tokenStore?: McpOAuthStore;
@@ -108,6 +117,10 @@ const DEFAULT_TTL = {
  * OAuth 2.1 authorization-server proxy in front of a real upstream IdP. It
  * holds upstream tokens server-side and mints its own audience-scoped access
  * tokens; the downstream client never receives an upstream credential.
+ *
+ * Hosts without a redirectable IdP configure `hostSignIn` instead of
+ * `upstream`: after consent the browser signs in on the host's own page, and
+ * the host completes the transaction with {@link McpOAuthProxy.completeHostSignIn}.
  */
 export class McpOAuthProxy {
 	readonly #issuer: string;
@@ -117,7 +130,8 @@ export class McpOAuthProxy {
 	readonly #scopesSupported: ReadonlySet<string> | undefined;
 	readonly #ring: McpTokenKeyRing;
 	readonly #secrets: McpOAuthSecretKeyring;
-	readonly #upstream: McpUpstreamAdapter;
+	readonly #upstream: McpUpstreamAdapter | undefined;
+	readonly #hostSignIn: McpHostSignInOptions | undefined;
 	readonly #stateStore: McpOAuthStore;
 	readonly #tokenStore: McpOAuthStore;
 	readonly #cimd: McpClientIdMetadataResolver | undefined;
@@ -133,6 +147,13 @@ export class McpOAuthProxy {
 		if (options.resources.length === 0) {
 			throw new McpOAuthConfigError("INVALID_OPTIONS", "The proxy requires at least one resource.");
 		}
+		if ((options.upstream === undefined) === (options.hostSignIn === undefined)) {
+			throw new McpOAuthConfigError(
+				"INVALID_OPTIONS",
+				"The proxy requires exactly one of upstream and hostSignIn.",
+			);
+		}
+		if (options.hostSignIn !== undefined) assertHostSignInOptions(options.hostSignIn);
 		this.#issuer = options.issuer.replace(/\/$/, "");
 		this.#basePath = normalizeBasePath(options.basePath);
 		this.#issuerFp = issuerFingerprint(this.#issuer);
@@ -142,6 +163,7 @@ export class McpOAuthProxy {
 		this.#ring = options.signingKeys;
 		this.#secrets = options.secrets;
 		this.#upstream = options.upstream;
+		this.#hostSignIn = options.hostSignIn;
 		this.#stateStore = options.stateStore;
 		this.#tokenStore = options.tokenStore ?? options.stateStore;
 		this.#cimd = options.cimd;
@@ -290,15 +312,32 @@ export class McpOAuthProxy {
 		const txId = randomToken(18);
 		const sessionSecret = randomToken();
 		const csrf = randomToken();
-		let upstream;
-		try {
-			upstream = await this.#upstream.startAuthorization({
-				redirectUri: this.#callbackUrl(),
-				state: txId,
-				resource: new URL(boundResource),
-			});
-		} catch {
-			return fail("temporarily_unavailable", "The upstream authorization server is unavailable.");
+		let upstream: { issuer: string; codeVerifier: string; authorizationUrl: string };
+		if (this.#hostSignIn !== undefined) {
+			// Host sign-in: the browser continues to the host's own page; there is
+			// no upstream PKCE leg, the single-use sign-in code takes its place.
+			let signInUrl: string;
+			try {
+				signInUrl = hostSignInUrl(this.#hostSignIn, {
+					transactionId: txId,
+					resource: new URL(boundResource),
+				});
+			} catch {
+				return fail("server_error", "The sign-in page is misconfigured.");
+			}
+			upstream = { issuer: this.#hostSignIn.issuer, codeVerifier: "", authorizationUrl: signInUrl };
+		} else {
+			try {
+				const adapter = this.#requireUpstream();
+				const started = await adapter.startAuthorization({
+					redirectUri: this.#callbackUrl(),
+					state: txId,
+					resource: new URL(boundResource),
+				});
+				upstream = { issuer: adapter.issuer, ...started };
+			} catch {
+				return fail("temporarily_unavailable", "The upstream authorization server is unavailable.");
+			}
 		}
 		const record: McpAuthzRecord = {
 			txId,
@@ -309,7 +348,7 @@ export class McpOAuthProxy {
 			codeChallenge,
 			resource: boundResource,
 			scope: requestedScopes,
-			upstreamIssuer: this.#upstream.issuer,
+			upstreamIssuer: upstream.issuer,
 			upstreamCodeVerifier: upstream.codeVerifier,
 			upstreamAuthorizationUrl: upstream.authorizationUrl,
 			upstreamNonce: "",
@@ -329,6 +368,11 @@ export class McpOAuthProxy {
 			resource: boundResource,
 			loopbackOnly: client.loopbackOnly,
 			formAction: `${this.#basePath}/oauth/authorize/consent`,
+			// The consent POST answers a redirect to the sign-in page (approve) or
+			// the client (deny); CSP form-action governs those redirects too.
+			navigationTargets: [upstream.authorizationUrl, redirectUri]
+				.map(cspSourceFor)
+				.filter((source): source is string => source !== undefined),
 			transactionId: txId,
 			csrfToken: csrf,
 		});
@@ -386,7 +430,70 @@ export class McpOAuthProxy {
 				...(record.clientState === undefined ? {} : { state: record.clientState }),
 			});
 		}
+		if (this.#hostSignIn !== undefined) {
+			// Record the approval: a host sign-in can only complete a consented transaction.
+			const remaining = this.#remainingTransactionSeconds(record);
+			if (remaining <= 0) {
+				return renderErrorResponse(403, "invalid_request", "Consent session has expired.");
+			}
+			await this.#stateStore.set(
+				recordKey(this.#issuerFp, "authz", txId),
+				encodeRecord({ ...record, consentedAt: this.#now() } satisfies McpAuthzRecord),
+				{ ttlSeconds: remaining },
+			);
+		}
 		return redirectResponse(record.upstreamAuthorizationUrl);
+	}
+
+	/**
+	 * Completes a host-managed sign-in (`hostSignIn`): call it once the host has
+	 * authenticated the user for `transactionId` on its own page. Returns the
+	 * proxy callback URL, carrying a single-use sign-in code bound to the
+	 * transaction, for the browser to navigate to. The callback still requires
+	 * the transaction's session-binding cookie, so the code only completes the
+	 * authorization in the browser that started it.
+	 *
+	 * Throws `McpHostSignInError` for an unknown, expired or unconsented
+	 * transaction. Store faults propagate.
+	 */
+	async completeHostSignIn(
+		input: McpHostSignInCompletion,
+	): Promise<{ readonly redirectTo: string }> {
+		if (this.#hostSignIn === undefined) {
+			throw new McpHostSignInError("NOT_HOST_SIGN_IN", "This proxy does not use host sign-in.");
+		}
+		if (typeof input.accountId !== "string" || input.accountId.length === 0) {
+			throw new McpHostSignInError("INVALID_INPUT", "accountId is required.");
+		}
+		if (typeof input.transactionId !== "string" || input.transactionId.length === 0) {
+			throw new McpHostSignInError("UNKNOWN_TRANSACTION", "Unknown or expired authorization.");
+		}
+		const record = decodeRecord<McpAuthzRecord>(
+			await this.#stateStore.get(recordKey(this.#issuerFp, "authz", input.transactionId)),
+		);
+		const remaining = record === undefined ? 0 : this.#remainingTransactionSeconds(record);
+		if (record === undefined || remaining <= 0) {
+			throw new McpHostSignInError("UNKNOWN_TRANSACTION", "Unknown or expired authorization.");
+		}
+		if (record.consentedAt === undefined) {
+			throw new McpHostSignInError("CONSENT_REQUIRED", "The authorization has not been approved.");
+		}
+		const code = randomToken();
+		const signIn: McpHostSignInRecord = {
+			txId: record.txId,
+			accountId: input.accountId,
+			...(input.tenantId === undefined ? {} : { tenantId: input.tenantId }),
+			...(input.signedInAt === undefined ? {} : { signedInAt: input.signedInAt }),
+		};
+		await this.#stateStore.set(
+			recordKey(this.#issuerFp, "host-signin", sha256Base64Url(code)),
+			encodeRecord(signIn),
+			{ ttlSeconds: remaining },
+		);
+		const target = new URL(this.#callbackUrl());
+		target.searchParams.set("state", record.txId);
+		target.searchParams.set("code", code);
+		return { redirectTo: target.href };
 	}
 
 	/** GET /oauth/callback */
@@ -435,37 +542,72 @@ export class McpOAuthProxy {
 				...(record.clientState === undefined ? {} : { state: record.clientState }),
 			});
 		}
-		const iss = params.get("iss");
-		let tokens: OAuthTokens;
-		try {
-			tokens = await this.#upstream.exchangeCode({
-				authorizationCode: code,
-				codeVerifier: record.upstreamCodeVerifier,
-				redirectUri: this.#callbackUrl(),
-				resource: new URL(record.resource),
-				...(iss === null ? {} : { iss }),
-			});
-		} catch {
-			return redirectErrorResponse(record.redirectUri, "server_error", {
+		const fail = (): Response =>
+			redirectErrorResponse(record.redirectUri, "server_error", {
 				iss: this.#issuer,
 				...(record.clientState === undefined ? {} : { state: record.clientState }),
 			});
-		}
 		let subject: string;
 		let tenantId: string | undefined;
-		try {
-			const resolved = this.#resolveSubject(tokens, {
-				upstreamIssuer: record.upstreamIssuer,
-				upstreamClientId: this.#upstream.clientId,
-				now: this.#now,
-			});
-			subject = this.#secrets.subjectPseudonym(record.upstreamIssuer, resolved.subject);
-			tenantId = resolved.tenantId;
-		} catch {
-			return redirectErrorResponse(record.redirectUri, "server_error", {
-				iss: this.#issuer,
-				...(record.clientState === undefined ? {} : { state: record.clientState }),
-			});
+		let upstreamTokens: McpGrantRecord["upstream"];
+		let account: McpGrantRecord["account"];
+		if (this.#hostSignIn !== undefined) {
+			// The sign-in code is single-use and bound to this transaction, which
+			// must have been consented to before the host could complete it.
+			const signIn = decodeRecord<McpHostSignInRecord>(
+				await this.#stateStore.take(
+					recordKey(this.#issuerFp, "host-signin", sha256Base64Url(code)),
+				),
+			);
+			if (signIn === undefined || signIn.txId !== txId || record.consentedAt === undefined) {
+				return redirectErrorResponse(record.redirectUri, "access_denied", {
+					iss: this.#issuer,
+					...(record.clientState === undefined ? {} : { state: record.clientState }),
+					description: "The sign-in could not be verified.",
+				});
+			}
+			subject =
+				this.#hostSignIn.subject === "verbatim"
+					? signIn.accountId
+					: this.#secrets.subjectPseudonym(record.upstreamIssuer, signIn.accountId);
+			tenantId = signIn.tenantId;
+			account = {
+				id: signIn.accountId,
+				...(signIn.signedInAt === undefined ? {} : { signedInAt: signIn.signedInAt }),
+			};
+		} else {
+			const adapter = this.#requireUpstream();
+			const iss = params.get("iss");
+			let tokens: OAuthTokens;
+			try {
+				tokens = await adapter.exchangeCode({
+					authorizationCode: code,
+					codeVerifier: record.upstreamCodeVerifier,
+					redirectUri: this.#callbackUrl(),
+					resource: new URL(record.resource),
+					...(iss === null ? {} : { iss }),
+				});
+			} catch {
+				return fail();
+			}
+			try {
+				const resolved = this.#resolveSubject(tokens, {
+					upstreamIssuer: record.upstreamIssuer,
+					upstreamClientId: adapter.clientId,
+					now: this.#now,
+				});
+				subject = this.#secrets.subjectPseudonym(record.upstreamIssuer, resolved.subject);
+				tenantId = resolved.tenantId;
+			} catch {
+				return fail();
+			}
+			upstreamTokens = {
+				accessToken: tokens.access_token,
+				...(tokens.refresh_token === undefined ? {} : { refreshToken: tokens.refresh_token }),
+				...(tokens.expires_in === undefined
+					? {}
+					: { expiresAt: Math.floor(this.#now() / 1_000) + tokens.expires_in }),
+			};
 		}
 		const grantId = randomToken(18);
 		const grant: McpGrantRecord = {
@@ -474,13 +616,8 @@ export class McpOAuthProxy {
 			subject,
 			resource: record.resource,
 			scope: record.scope,
-			upstream: {
-				accessToken: tokens.access_token,
-				...(tokens.refresh_token === undefined ? {} : { refreshToken: tokens.refresh_token }),
-				...(tokens.expires_in === undefined
-					? {}
-					: { expiresAt: Math.floor(this.#now() / 1_000) + tokens.expires_in }),
-			},
+			...(upstreamTokens === undefined ? {} : { upstream: upstreamTokens }),
+			...(account === undefined ? {} : { account }),
 			generation: 0,
 			createdAt: this.#now(),
 			...(tenantId === undefined ? {} : { tenantId }),
@@ -657,20 +794,55 @@ export class McpOAuthProxy {
 		await this.#tokenStore.set(spentKey, encodeRecord(record), {
 			ttlSeconds: this.#ttl.refreshTokenSeconds,
 		});
+		const restoreHandle = async (): Promise<void> => {
+			await this.#tokenStore.set(refreshKey, encodeRecord(record), {
+				ttlSeconds: this.#ttl.refreshTokenSeconds,
+			});
+			await this.#tokenStore.delete(spentKey);
+		};
+		const hostSignIn = this.#hostSignIn;
+		if (grant.account !== undefined && hostSignIn?.confirmAccount !== undefined) {
+			let confirmed: boolean;
+			try {
+				confirmed = await hostSignIn.confirmAccount({
+					accountId: grant.account.id,
+					...(grant.tenantId === undefined ? {} : { tenantId: grant.tenantId }),
+					...(grant.account.signedInAt === undefined
+						? {}
+						: { signedInAt: grant.account.signedInAt }),
+					grantId: grant.grantId,
+					clientId: grant.clientId,
+				});
+			} catch {
+				await restoreHandle();
+				return oauthErrorResponse(
+					503,
+					OAuthErrorCode.TemporarilyUnavailable,
+					"The account could not be checked.",
+				);
+			}
+			if (!confirmed) {
+				await this.#revokeGrant(grant.grantId);
+				return oauthErrorResponse(
+					400,
+					OAuthErrorCode.InvalidGrant,
+					"The account can no longer be issued tokens.",
+				);
+			}
+		}
 		let nextGrant = grant;
-		if (grant.upstream.refreshToken !== undefined) {
+		const upstreamRefreshToken = grant.upstream?.refreshToken;
+		if (upstreamRefreshToken !== undefined && this.#upstream !== undefined) {
 			try {
 				const tokens = await this.#upstream.refresh({
-					refreshToken: grant.upstream.refreshToken,
+					refreshToken: upstreamRefreshToken,
 					resource: new URL(grant.resource),
 				});
 				nextGrant = {
 					...grant,
 					upstream: {
 						accessToken: tokens.access_token,
-						...(tokens.refresh_token === undefined
-							? { refreshToken: grant.upstream.refreshToken }
-							: { refreshToken: tokens.refresh_token }),
+						refreshToken: tokens.refresh_token ?? upstreamRefreshToken,
 						...(tokens.expires_in === undefined
 							? {}
 							: { expiresAt: Math.floor(this.#now() / 1_000) + tokens.expires_in }),
@@ -684,10 +856,7 @@ export class McpOAuthProxy {
 				);
 			} catch {
 				// Restore the consumed handle at the same generation; clear the reuse marker.
-				await this.#tokenStore.set(refreshKey, encodeRecord(record), {
-					ttlSeconds: this.#ttl.refreshTokenSeconds,
-				});
-				await this.#tokenStore.delete(spentKey);
+				await restoreHandle();
 				return oauthErrorResponse(
 					503,
 					OAuthErrorCode.TemporarilyUnavailable,
@@ -939,6 +1108,71 @@ export class McpOAuthProxy {
 
 	#callbackUrl(): string {
 		return new URL(`${this.#basePath}/oauth/callback`, this.#issuer).href;
+	}
+
+	#requireUpstream(): McpUpstreamAdapter {
+		if (this.#upstream === undefined) {
+			throw new McpOAuthConfigError("INVALID_OPTIONS", "The proxy has no upstream adapter.");
+		}
+		return this.#upstream;
+	}
+
+	/** Whole seconds left before an authorization transaction expires. */
+	#remainingTransactionSeconds(record: McpAuthzRecord): number {
+		const elapsed = Math.floor((this.#now() - record.createdAt) / 1_000);
+		return this.#ttl.authorizationRequestSeconds - elapsed;
+	}
+}
+
+function assertHostSignInOptions(options: McpHostSignInOptions): void {
+	if (typeof options.issuer !== "string" || options.issuer.length === 0) {
+		throw new McpOAuthConfigError(
+			"INVALID_OPTIONS",
+			"hostSignIn.issuer must be a non-empty string.",
+		);
+	}
+	if (typeof options.signInUrl !== "function") {
+		throw new McpOAuthConfigError("INVALID_OPTIONS", "hostSignIn.signInUrl must be a function.");
+	}
+	if (
+		options.subject !== undefined &&
+		options.subject !== "pseudonymous" &&
+		options.subject !== "verbatim"
+	) {
+		throw new McpOAuthConfigError(
+			"INVALID_OPTIONS",
+			'hostSignIn.subject must be "pseudonymous" or "verbatim".',
+		);
+	}
+}
+
+/** The host's sign-in URL for a transaction: absolute, no fragment, https (http only on loopback). */
+function hostSignInUrl(
+	options: McpHostSignInOptions,
+	input: { readonly transactionId: string; readonly resource: URL },
+): string {
+	const url = new URL(options.signInUrl(input));
+	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+		throw new McpOAuthConfigError("INVALID_OPTIONS", "The sign-in page must use https.");
+	}
+	if (url.hash !== "" || url.username !== "" || url.password !== "") {
+		throw new McpOAuthConfigError(
+			"INVALID_OPTIONS",
+			"The sign-in URL must not carry a fragment or userinfo.",
+		);
+	}
+	return url.href;
+}
+
+/** The CSP source expression a navigation to `value` needs: its origin, or its scheme. */
+function cspSourceFor(value: string): string | undefined {
+	try {
+		const url = new URL(value);
+		if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+		return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) ? url.protocol : undefined;
+	} catch {
+		return undefined;
 	}
 }
 

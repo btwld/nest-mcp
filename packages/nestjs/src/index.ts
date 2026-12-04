@@ -48,6 +48,7 @@ export type {
 	McpNestServerOAuthOptions,
 	McpOAuthConsentProvider,
 	McpOAuthFetchProvider,
+	McpOAuthHostSignInProvider,
 	McpOAuthSecretProvider,
 	McpOAuthSigningKeyProvider,
 	McpOAuthSubjectResolverProvider,

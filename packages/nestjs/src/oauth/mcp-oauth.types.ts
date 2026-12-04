@@ -3,6 +3,7 @@ import type { MaybePromise } from "@nest-mcp/core";
 import type {
 	McpConsentRenderer,
 	McpFetchLike,
+	McpHostSignInOptions,
 	McpOAuthClientResolver,
 	McpOAuthProxyTtl,
 	McpOAuthStore,
@@ -60,6 +61,15 @@ export interface McpOAuthUpstreamProvider {
 	getUpstream(): McpUpstreamAuthorizationServer;
 }
 
+/**
+ * Supplies host-managed sign-in: the host's own sign-in page and account
+ * re-check, in place of an upstream IdP (see `McpHostSignInOptions`). The host
+ * completes each sign-in through `McpOAuthService.completeHostSignIn()`.
+ */
+export interface McpOAuthHostSignInProvider {
+	getHostSignIn(): McpHostSignInOptions;
+}
+
 /** Supplies the consent screen. */
 export interface McpOAuthConsentProvider {
 	render: McpConsentRenderer;
@@ -92,7 +102,10 @@ export interface McpNestOAuthProxyOptions {
 	readonly scopesSupported?: readonly string[];
 	readonly signingKeys: McpProviderToken<McpOAuthSigningKeyProvider>;
 	readonly secret: McpProviderToken<McpOAuthSecretProvider>;
-	readonly upstream: McpProviderToken<McpOAuthUpstreamProvider>;
+	/** The upstream IdP. Exactly one of `upstream` and `hostSignIn`. */
+	readonly upstream?: McpProviderToken<McpOAuthUpstreamProvider>;
+	/** Host-managed sign-in on the host's own page, for hosts without a redirectable IdP. */
+	readonly hostSignIn?: McpProviderToken<McpOAuthHostSignInProvider>;
 	/** Token/state storage. `McpOAuthStore` is itself the provider (structural). */
 	readonly stateStore: McpProviderToken<McpOAuthStore>;
 	readonly tokenStore?: McpProviderToken<McpOAuthStore>;
