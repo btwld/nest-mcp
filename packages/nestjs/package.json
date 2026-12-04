@@ -1,6 +1,6 @@
 {
 	"name": "@nest-mcp/nestjs",
-	"version": "2.0.0",
+	"version": "2.1.0",
 	"description": "NestJS 12 module for the Nest MCP Model Context Protocol v2 runtime.",
 	"type": "module",
 	"sideEffects": false,
