@@ -6,7 +6,15 @@ export function issuerFingerprint(issuer: string): string {
 }
 
 export type McpOAuthRecordKind =
-	"authz" | "code" | "code-spent" | "grant" | "refresh" | "refresh-spent" | "client" | "jti-deny";
+	| "authz"
+	| "code"
+	| "code-spent"
+	| "grant"
+	| "refresh"
+	| "refresh-spent"
+	| "client"
+	| "jti-deny"
+	| "host-signin";
 
 /** `nest-mcp.oauth.v1:{issuerFp}:{kind}:{id}` — the only key shape written to any store. */
 export function recordKey(issuerFp: string, kind: McpOAuthRecordKind, id: string): string {
@@ -35,6 +43,8 @@ export interface McpAuthzRecord {
 	/** CSRF token echoed by the consent form. */
 	readonly csrf: string;
 	readonly createdAt: number;
+	/** Set when the user approved the consent screen (host sign-in requires it). */
+	readonly consentedAt?: number;
 }
 
 /** A single-use authorization code, keyed by sha256(code); the code is never stored. */
@@ -57,10 +67,16 @@ export interface McpGrantRecord {
 	readonly tenantId?: string;
 	readonly resource: string;
 	readonly scope: readonly string[];
-	readonly upstream: {
+	/** The upstream IdP's tokens; absent for a host sign-in, which has none. */
+	readonly upstream?: {
 		readonly accessToken: string;
 		readonly refreshToken?: string;
 		readonly expiresAt?: number;
+	};
+	/** The host account behind a host sign-in, re-checked on refresh. Server-side only. */
+	readonly account?: {
+		readonly id: string;
+		readonly signedInAt?: number;
 	};
 	readonly generation: number;
 	readonly createdAt: number;

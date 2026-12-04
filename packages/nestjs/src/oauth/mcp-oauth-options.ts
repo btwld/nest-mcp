@@ -91,11 +91,20 @@ function resolveProxy(
 		proxyOptions.secret,
 		"getMasterSecret",
 	).getMasterSecret();
-	const upstreamConfig = requireMethodProvider(
-		providers,
-		proxyOptions.upstream,
-		"getUpstream",
-	).getUpstream();
+	if ((proxyOptions.upstream === undefined) === (proxyOptions.hostSignIn === undefined)) {
+		throw new McpModuleError(
+			"INVALID_OPTIONS",
+			`MCP server "${serverName}" oauth.proxy must configure exactly one of upstream and hostSignIn.`,
+		);
+	}
+	const upstreamConfig =
+		proxyOptions.upstream === undefined
+			? undefined
+			: requireMethodProvider(providers, proxyOptions.upstream, "getUpstream").getUpstream();
+	const hostSignIn =
+		proxyOptions.hostSignIn === undefined
+			? undefined
+			: requireMethodProvider(providers, proxyOptions.hostSignIn, "getHostSignIn").getHostSignIn();
 	const stateStore = requireMethodProvider(providers, proxyOptions.stateStore, "take");
 	const tokenStore =
 		proxyOptions.tokenStore === undefined
@@ -138,16 +147,20 @@ function resolveProxy(
 				})
 			: undefined;
 
-	const upstream = new McpUpstreamAdapter({
-		upstream: upstreamConfig,
-		...(guardedFetch === undefined ? {} : { fetch: guardedFetch }),
-	});
+	const upstream =
+		upstreamConfig === undefined
+			? undefined
+			: new McpUpstreamAdapter({
+					upstream: upstreamConfig,
+					...(guardedFetch === undefined ? {} : { fetch: guardedFetch }),
+				});
 	const proxyConstructorOptions: McpOAuthProxyOptions = {
 		issuer: proxyOptions.issuer,
 		resources: proxyOptions.resources,
 		signingKeys,
 		secrets: new McpOAuthSecretKeyring(masterSecret),
-		upstream,
+		...(upstream === undefined ? {} : { upstream }),
+		...(hostSignIn === undefined ? {} : { hostSignIn }),
 		stateStore,
 		...(proxyOptions.basePath === undefined ? {} : { basePath: proxyOptions.basePath }),
 		...(proxyOptions.scopesSupported === undefined

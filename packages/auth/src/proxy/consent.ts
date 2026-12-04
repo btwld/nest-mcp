@@ -13,13 +13,25 @@ export interface McpConsentViewModel {
 	readonly formAction: string;
 	readonly transactionId: string;
 	readonly csrfToken: string;
+	/**
+	 * CSP source expressions (origins, or schemes for custom-scheme redirect URIs)
+	 * the consent POST may redirect to: the sign-in page on approval and the
+	 * client's redirect URI on denial. Browsers apply `form-action` to those
+	 * redirects, so a custom renderer must allow them as well.
+	 */
+	readonly navigationTargets: readonly string[];
 }
 
 /** Renders the consent screen as a complete HTTP `Response`. */
 export type McpConsentRenderer = (view: McpConsentViewModel) => Response | Promise<Response>;
 
-const CONSENT_CSP =
-	"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/** The consent page's CSP; `form-action` also admits the post's redirect targets. */
+function consentCsp(navigationTargets: readonly string[]): string {
+	const sources = navigationTargets.filter((source) => /^[A-Za-z0-9+.:/[\]-]+$/.test(source));
+	return `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${sources
+		.map((source) => ` ${source}`)
+		.join("")}; frame-ancestors 'none'; base-uri 'none'`;
+}
 
 /**
  * Default consent renderer: a minimal, self-contained HTML page. It escapes
@@ -74,7 +86,7 @@ ${loopbackWarning}
 		status: 200,
 		headers: {
 			"content-type": "text/html; charset=utf-8",
-			"content-security-policy": CONSENT_CSP,
+			"content-security-policy": consentCsp(view.navigationTargets),
 			"x-frame-options": "DENY",
 			// same-origin keeps a Referer on the page's own POST as a CSRF fallback
 			// while still withholding it from cross-origin navigations.

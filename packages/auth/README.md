@@ -181,6 +181,11 @@ scopes, and quirks. Compose it as a fetch facade with `McpOAuthServer`, or serve
 `McpOAuthControllerFor` and the `oauth.proxy` option group. See `docs/security-and-oauth.md` for the
 threat model and the invariants it enforces.
 
+Hosts whose sign-in is not a redirectable OAuth/OIDC server (a client-side identity SDK, a session login)
+configure `hostSignIn` instead of an upstream: after consent the browser signs in on the host's own
+page, and the host completes the transaction with `completeHostSignIn()`, which returns the proxy
+callback URL carrying a single-use code bound to the transaction and its session cookie.
+
 ## NestJS
 
 The `@nest-mcp/nestjs` adapter consumes this package through the per-server `oauth` option group
