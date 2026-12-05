@@ -13,7 +13,8 @@ import {
 import { join } from "node:path";
 import { McpOAuthConfigError } from "../mcp-oauth.errors.ts";
 import type {
-	McpOAuthStore,
+	McpOAuthIndexedStore,
+	McpOAuthStoreEntry,
 	McpOAuthStoreMaintenance,
 	McpOAuthStoreWriteOptions,
 } from "./store.types.ts";
@@ -31,6 +32,9 @@ export interface McpDiskOAuthStoreOptions {
 interface DiskRecord {
 	readonly value: string;
 	readonly expiresAt: number;
+	/** The record's index tag, and its key (needed to list it), when written with one. */
+	readonly index?: string;
+	readonly key?: string;
 }
 
 const FILE_MODE = 0o600;
@@ -49,8 +53,11 @@ const RECLAIM_SUFFIX = ".reclaim";
  * are single-winner across processes via `rename`/`link`. An expired record is
  * only ever removed under an exclusive per-record lock file, after re-reading
  * it, so one instance cannot unlink a replacement another instance just wrote.
+ *
+ * `listByIndex` reads every record file, so it suits the small stores this
+ * class is for; a store with many records belongs in a database or Redis.
  */
-export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenance {
+export class McpDiskOAuthStore implements McpOAuthIndexedStore, McpOAuthStoreMaintenance {
 	readonly #directory: string;
 	readonly #now: () => number;
 	readonly #orphanGraceMs: number;
@@ -91,10 +98,7 @@ export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenanc
 	async set(key: string, value: string, options: McpOAuthStoreWriteOptions): Promise<void> {
 		assertTtl(options);
 		await this.#ensureDir();
-		await this.#writeAtomic(this.#path(key), {
-			value,
-			expiresAt: this.#now() + options.ttlSeconds * 1_000,
-		});
+		await this.#writeAtomic(this.#path(key), this.#record(key, value, options));
 	}
 
 	async setIfAbsent(
@@ -109,11 +113,9 @@ export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenanc
 		return this.#withKeyLock(key, async () => {
 			const path = this.#path(key);
 			const temp = `${path}.tmp-${randomBytes(8).toString("hex")}`;
-			await writeFile(
-				temp,
-				JSON.stringify({ value, expiresAt: this.#now() + options.ttlSeconds * 1_000 }),
-				{ mode: FILE_MODE },
-			);
+			await writeFile(temp, JSON.stringify(this.#record(key, value, options)), {
+				mode: FILE_MODE,
+			});
 			try {
 				// `link` fails EEXIST rather than clobbering, and the file is complete
 				// the instant it becomes visible — no racer can observe a partial file.
@@ -144,6 +146,14 @@ export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenanc
 				await rm(temp, { force: true });
 			}
 		});
+	}
+
+	#record(key: string, value: string, options: McpOAuthStoreWriteOptions): DiskRecord {
+		return {
+			value,
+			expiresAt: this.#now() + options.ttlSeconds * 1_000,
+			...(options.index === undefined ? {} : { index: options.index, key }),
+		};
 	}
 
 	#isLive(record: RecordRead | undefined): boolean {
@@ -217,6 +227,20 @@ export class McpDiskOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenanc
 
 	async delete(key: string): Promise<void> {
 		await rm(this.#path(key), { force: true });
+	}
+
+	async listByIndex(index: string): Promise<readonly McpOAuthStoreEntry[]> {
+		await this.#ensureDir();
+		const names = (await readdir(this.#directory)).filter((name) => name.endsWith(".rec"));
+		const entries = await Promise.all(
+			names.map(async (name) => {
+				const record = (await readRecord(join(this.#directory, name)))?.value;
+				if (record?.index !== index || record.key === undefined) return undefined;
+				if (record.expiresAt <= this.#now()) return undefined;
+				return { key: record.key, value: record.value };
+			}),
+		);
+		return entries.filter((entry): entry is McpOAuthStoreEntry => entry !== undefined);
 	}
 
 	async sweep(): Promise<void> {
@@ -310,7 +334,15 @@ async function readRecord(path: string): Promise<RecordRead | undefined> {
 		const value = Reflect.get(parsed, "value");
 		const expiresAt = Reflect.get(parsed, "expiresAt");
 		if (typeof value !== "string" || typeof expiresAt !== "number") return { value: undefined };
-		return { value: { value, expiresAt } };
+		const index = Reflect.get(parsed, "index");
+		const key = Reflect.get(parsed, "key");
+		return {
+			value: {
+				value,
+				expiresAt,
+				...(typeof index === "string" && typeof key === "string" ? { index, key } : {}),
+			},
+		};
 	} catch {
 		return { value: undefined }; // present but corrupt (e.g. half-written)
 	}

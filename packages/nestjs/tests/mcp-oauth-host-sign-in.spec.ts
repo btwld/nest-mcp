@@ -94,6 +94,78 @@ function moduleFor(proxy: Partial<McpNestOAuthProxyOptions>) {
 	}).compile();
 }
 
+interface IssuedTokens {
+	readonly access_token: string;
+	readonly refresh_token: string;
+}
+
+/** Authorize, consent, host sign-in through McpOAuthService, callback and code exchange. */
+async function authorizeThroughHost(
+	application: INestApplication,
+	baseUrl: string,
+	accountId = "account-7",
+): Promise<IssuedTokens> {
+	const verifier = randomBytes(32).toString("base64url");
+	const authorizeUrl = new URL(`${baseUrl}/oauth/authorize`);
+	for (const [key, value] of Object.entries({
+		client_id: CLIENT_ID,
+		redirect_uri: REDIRECT_URI,
+		response_type: "code",
+		code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+		code_challenge_method: "S256",
+		resource: RESOURCE,
+		scope: "mcp:invoke",
+	})) {
+		authorizeUrl.searchParams.set(key, value);
+	}
+	const consentPage = await fetch(authorizeUrl, { redirect: "manual" });
+	const cookie = /(__Host-nest_mcp_authz_[^=;]+=[^;]+)/.exec(
+		consentPage.headers.get("set-cookie") ?? "",
+	)?.[1];
+	const html = await consentPage.text();
+	const tx = /name="tx" value="([^"]+)"/.exec(html)?.[1] ?? "";
+	const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+
+	const approved = await fetch(`${baseUrl}/oauth/authorize/consent`, {
+		method: "POST",
+		redirect: "manual",
+		headers: {
+			"content-type": "application/x-www-form-urlencoded",
+			origin: new URL(baseUrl).origin,
+			cookie: cookie ?? "",
+		},
+		body: new URLSearchParams({ tx, csrf, action: "approve" }).toString(),
+	});
+	expect(approved.status).toBe(302);
+	expect(approved.headers.get("location")).toBe(`${SIGN_IN_PAGE}?transaction=${tx}`);
+
+	// The host's sign-in endpoint authenticated the user, then:
+	const { redirectTo } = await application
+		.get(McpOAuthService)
+		.completeHostSignIn("host-server", { transactionId: tx, accountId });
+	const callback = new URL(redirectTo);
+	const back = await fetch(`${baseUrl}${callback.pathname}${callback.search}`, {
+		redirect: "manual",
+		headers: { cookie: cookie ?? "" },
+	});
+	const code = new URL(back.headers.get("location") ?? "").searchParams.get("code") ?? "";
+
+	const tokens = await fetch(`${baseUrl}/oauth/token`, {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded" },
+		body: new URLSearchParams({
+			grant_type: "authorization_code",
+			code,
+			redirect_uri: REDIRECT_URI,
+			code_verifier: verifier,
+			client_id: CLIENT_ID,
+		}).toString(),
+	});
+	expect(tokens.status).toBe(200);
+	const body: IssuedTokens = await tokens.json();
+	return body;
+}
+
 describe("oauth.proxy.hostSignIn", () => {
 	let application: INestApplication | undefined;
 	afterEach(async () => {
@@ -107,70 +179,67 @@ describe("oauth.proxy.hostSignIn", () => {
 		);
 		await application.listen(0, "127.0.0.1");
 		const baseUrl = await application.getUrl();
-
-		const verifier = randomBytes(32).toString("base64url");
-		const authorizeUrl = new URL(`${baseUrl}/oauth/authorize`);
-		for (const [key, value] of Object.entries({
-			client_id: CLIENT_ID,
-			redirect_uri: REDIRECT_URI,
-			response_type: "code",
-			code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-			code_challenge_method: "S256",
-			resource: RESOURCE,
-			scope: "mcp:invoke",
-		})) {
-			authorizeUrl.searchParams.set(key, value);
-		}
-		const consentPage = await fetch(authorizeUrl, { redirect: "manual" });
-		const cookie = /(__Host-nest_mcp_authz_[^=;]+=[^;]+)/.exec(
-			consentPage.headers.get("set-cookie") ?? "",
-		)?.[1];
-		const html = await consentPage.text();
-		const tx = /name="tx" value="([^"]+)"/.exec(html)?.[1] ?? "";
-		const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
-
-		const approved = await fetch(`${baseUrl}/oauth/authorize/consent`, {
-			method: "POST",
-			redirect: "manual",
-			headers: {
-				"content-type": "application/x-www-form-urlencoded",
-				origin: new URL(baseUrl).origin,
-				cookie: cookie ?? "",
-			},
-			body: new URLSearchParams({ tx, csrf, action: "approve" }).toString(),
-		});
-		expect(approved.status).toBe(302);
-		expect(approved.headers.get("location")).toBe(`${SIGN_IN_PAGE}?transaction=${tx}`);
-
-		// The host's sign-in endpoint authenticated the user, then:
-		const { redirectTo } = await application
-			.get(McpOAuthService)
-			.completeHostSignIn("host-server", { transactionId: tx, accountId: "account-7" });
-		const callback = new URL(redirectTo);
-		const back = await fetch(`${baseUrl}${callback.pathname}${callback.search}`, {
-			redirect: "manual",
-			headers: { cookie: cookie ?? "" },
-		});
-		const code = new URL(back.headers.get("location") ?? "").searchParams.get("code") ?? "";
-
-		const tokens = await fetch(`${baseUrl}/oauth/token`, {
-			method: "POST",
-			headers: { "content-type": "application/x-www-form-urlencoded" },
-			body: new URLSearchParams({
-				grant_type: "authorization_code",
-				code,
-				redirect_uri: REDIRECT_URI,
-				code_verifier: verifier,
-				client_id: CLIENT_ID,
-			}).toString(),
-		});
-		expect(tokens.status).toBe(200);
-		const body: { access_token: string } = await tokens.json();
+		const body = await authorizeThroughHost(application, baseUrl);
 		const payload: unknown = JSON.parse(
 			Buffer.from(body.access_token.split(".")[1] ?? "", "base64url").toString("utf8"),
 		);
 		const claims = payload;
 		expect(claims).toMatchObject({ sub: "account-7", aud: RESOURCE, scope: "mcp:invoke" });
+	});
+
+	it("lists and revokes grants through McpOAuthService and POST /oauth/revoke", async () => {
+		application = (await moduleFor({ hostSignIn: HOST })).createNestApplication(
+			new ExpressAdapter(),
+		);
+		await application.listen(0, "127.0.0.1");
+		const baseUrl = await application.getUrl();
+		const oauth = application.get(McpOAuthService);
+
+		const metadata: Record<string, unknown> = await (
+			await fetch(`${baseUrl}/.well-known/oauth-authorization-server`)
+		).json();
+		expect(metadata["revocation_endpoint"]).toBe("http://127.0.0.1/oauth/revoke");
+
+		const first = await authorizeThroughHost(application, baseUrl);
+		const second = await authorizeThroughHost(application, baseUrl);
+		const grants = await oauth.listGrants("host-server", "account-7");
+		expect(grants).toHaveLength(2);
+		expect(grants[0]).toMatchObject({
+			clientId: CLIENT_ID,
+			clientName: "Host Sign-in App",
+			subject: "account-7",
+			scope: ["mcp:invoke"],
+		});
+		expect(await oauth.listGrants("host-server", "someone-else")).toEqual([]);
+
+		const revoked = await fetch(`${baseUrl}/oauth/revoke`, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({ token: first.refresh_token, client_id: CLIENT_ID }).toString(),
+		});
+		expect(revoked.status).toBe(200);
+		const remaining = await oauth.listGrants("host-server", "account-7");
+		expect(remaining).toHaveLength(1);
+
+		const grantId = remaining[0]?.grantId ?? "";
+		expect(await oauth.revokeGrant("host-server", grantId, { subject: "someone-else" })).toBe(
+			false,
+		);
+		expect(await oauth.revokeGrant("host-server", grantId, { subject: "account-7" })).toBe(true);
+		expect(await oauth.listGrants("host-server", "account-7")).toEqual([]);
+		const refused = await fetch(`${baseUrl}/oauth/token`, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({
+				grant_type: "refresh_token",
+				refresh_token: second.refresh_token,
+				client_id: CLIENT_ID,
+			}).toString(),
+		});
+		expect(refused.status).toBe(400);
+		await expect(oauth.listGrants("missing-server", "account-7")).rejects.toThrow(
+			/no oauth.proxy configured/,
+		);
 	});
 
 	it.each([

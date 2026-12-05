@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { McpMemoryOAuthStore, McpOAuthStoreCapacityError } from "../src/stores/index.ts";
+import {
+	isMcpOAuthIndexedStore,
+	McpMemoryOAuthStore,
+	McpOAuthStoreCapacityError,
+} from "../src/stores/index.ts";
 
 const KEY = "nest-mcp.oauth.v1:issuer:code:abc";
 
@@ -66,6 +70,28 @@ describe("McpMemoryOAuthStore", () => {
 		await store.set(KEY, "b", { ttlSeconds: 60 });
 		expect(await store.get(KEY)).toBe("b");
 		expect(store.size).toBe(1);
+	});
+
+	it("lists live records by index tag, forgetting deleted, taken, expired and re-tagged ones", async () => {
+		let at = 0;
+		const store = new McpMemoryOAuthStore({ now: () => at });
+		expect(isMcpOAuthIndexedStore(store)).toBe(true);
+		await store.set("k:1", "one", { ttlSeconds: 60, index: "tag-a" });
+		await store.set("k:2", "two", { ttlSeconds: 10, index: "tag-a" });
+		await store.set("k:3", "three", { ttlSeconds: 60, index: "tag-b" });
+		await store.set("k:4", "four", { ttlSeconds: 60, index: "tag-a" });
+		await store.set("k:5", "five", { ttlSeconds: 60 });
+		expect(await store.listByIndex("tag-a")).toEqual([
+			{ key: "k:1", value: "one" },
+			{ key: "k:2", value: "two" },
+			{ key: "k:4", value: "four" },
+		]);
+		await store.delete("k:1");
+		await store.take("k:4");
+		await store.set("k:3", "three", { ttlSeconds: 60 }); // a write without a tag clears it
+		at = 10_001;
+		expect(await store.listByIndex("tag-a")).toEqual([]);
+		expect(await store.listByIndex("tag-b")).toEqual([]);
 	});
 
 	it("rejects writes without a positive TTL", async () => {

@@ -1,23 +1,24 @@
 import { Injectable } from "@nestjs/common";
 import type { AuthInfo } from "@modelcontextprotocol/server";
-import type { McpHostSignInCompletion } from "@nest-mcp/auth";
+import type {
+	McpHostSignInCompletion,
+	McpOAuthGrantSummary,
+	McpOAuthProxy,
+	McpOAuthRevokeGrantOptions,
+} from "@nest-mcp/auth";
 import { McpModuleError } from "../mcp.errors.ts";
 import { McpRuntimeService } from "../mcp-runtime.service.ts";
 
 /**
- * Read access to a server's OAuth authorization-server proxy. Its primary use
- * is retrieving the upstream tokens behind a verified access token — the
- * credential source a gateway needs for user-delegated upstream calls.
+ * Host-side access to a server's OAuth authorization-server proxy: retrieving
+ * the upstream tokens behind a verified access token (the credential source a
+ * gateway needs for user-delegated upstream calls), completing host-managed
+ * sign-ins, and listing and revoking a user's grants.
  */
 @Injectable()
 export class McpOAuthService {
 	constructor(private readonly runtimeService: McpRuntimeService) {}
 
-	/**
-	 * Loads the upstream tokens for the grant referenced by a verified
-	 * `AuthInfo` (via its `gid` claim). Returns `undefined` when the server has
-	 * no proxy, the token carries no grant id, or the grant has been revoked.
-	 */
 	/**
 	 * Host-managed sign-in (`oauth.proxy.hostSignIn`): once the host has
 	 * authenticated the user for a transaction, returns the proxy callback URL
@@ -29,16 +30,38 @@ export class McpOAuthService {
 		serverName: string,
 		completion: McpHostSignInCompletion,
 	): Promise<{ readonly redirectTo: string }> {
-		const proxy = this.runtimeService.oauthProxy(serverName);
-		if (proxy === undefined) {
-			throw new McpModuleError(
-				"INVALID_OPTIONS",
-				`MCP server "${serverName}" has no oauth.proxy configured.`,
-			);
-		}
-		return proxy.completeHostSignIn(completion);
+		return this.#requireProxy(serverName).completeHostSignIn(completion);
 	}
 
+	/**
+	 * The live grants of one subject (the `sub` of their access tokens), newest
+	 * first: the clients a user has authorized. Needs a token store that
+	 * implements `McpOAuthIndexedStore` (`McpOAuthConfigError` otherwise);
+	 * throws `McpModuleError` when the server has no proxy.
+	 */
+	async listGrants(serverName: string, subject: string): Promise<readonly McpOAuthGrantSummary[]> {
+		return this.#requireProxy(serverName).listGrants(subject);
+	}
+
+	/**
+	 * Revokes one grant at once: its refresh tokens stop working and its access
+	 * tokens are refused. Pass `subject` to revoke only a grant of that user.
+	 * Returns whether a live grant was revoked; throws `McpModuleError` when
+	 * the server has no proxy.
+	 */
+	async revokeGrant(
+		serverName: string,
+		grantId: string,
+		options?: McpOAuthRevokeGrantOptions,
+	): Promise<boolean> {
+		return this.#requireProxy(serverName).revokeGrant(grantId, options);
+	}
+
+	/**
+	 * Loads the upstream tokens for the grant referenced by a verified
+	 * `AuthInfo` (via its `gid` claim). Returns `undefined` when the server has
+	 * no proxy, the token carries no grant id, or the grant has been revoked.
+	 */
 	async upstreamTokens(
 		serverName: string,
 		authInfo: Readonly<AuthInfo>,
@@ -57,6 +80,17 @@ export class McpOAuthService {
 			...(upstream.refreshToken === undefined ? {} : { refreshToken: upstream.refreshToken }),
 			...(upstream.expiresAt === undefined ? {} : { expiresAt: upstream.expiresAt }),
 		};
+	}
+
+	#requireProxy(serverName: string): McpOAuthProxy {
+		const proxy = this.runtimeService.oauthProxy(serverName);
+		if (proxy === undefined) {
+			throw new McpModuleError(
+				"INVALID_OPTIONS",
+				`MCP server "${serverName}" has no oauth.proxy configured.`,
+			);
+		}
+		return proxy;
 	}
 }
 

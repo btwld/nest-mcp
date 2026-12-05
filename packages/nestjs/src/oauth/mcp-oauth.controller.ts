@@ -85,10 +85,20 @@ export abstract class McpOAuthController {
 		await writeWebResponse(await this.#proxy().token(webRequest, form), response);
 	}
 
+	/** RFC 7009 token revocation; advertised as `revocation_endpoint`. */
+	@Post("oauth/revoke")
+	async revoke(
+		@Req() request: unknown,
+		@Res({ passthrough: true }) response: unknown,
+	): Promise<void> {
+		const { webRequest, form } = await this.#readForm(request);
+		await writeWebResponse(await this.#proxy().revoke(webRequest, form), response);
+	}
+
 	async #readForm(
 		request: unknown,
 	): Promise<{ readonly webRequest: Request; readonly form: URLSearchParams }> {
-		// The token/consent bodies are form-encoded; read the raw stream (the SDK
+		// The token/revoke/consent bodies are form-encoded; read the raw stream (the SDK
 		// adapter would otherwise JSON-serialize a platform-parsed body).
 		const parsed = parsedBodyOf(request);
 		const bodyText =

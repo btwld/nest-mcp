@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { McpOAuthConfigError } from "../mcp-oauth.errors.ts";
-import type { McpOAuthStore } from "./store.types.ts";
+import { isMcpOAuthIndexedStore } from "./store.types.ts";
+import type { McpOAuthIndexedStore, McpOAuthStore } from "./store.types.ts";
 
 /** One at-rest encryption key. The first entry is active (writes); all decrypt by id. */
 export interface McpOAuthEncryptionKey {
@@ -50,7 +51,20 @@ const KEY_BYTES = 32;
  * keeping older keys for decryption. An unknown key id or a failed
  * authentication tag is reported to `onDecryptFailure` and surfaces as a
  * missing record — never as plaintext and never as a thrown error.
+ *
+ * When `inner` implements {@link McpOAuthIndexedStore}, so does the wrapper:
+ * index tags pass through unencrypted (the proxy's tags are hashes), and
+ * listed values are decrypted like reads; a record that fails to decrypt is
+ * left out of the listing (or throws, in strict mode).
  */
+export function withEncryptedValues(
+	inner: McpOAuthIndexedStore,
+	options: McpEncryptedStoreOptions,
+): McpOAuthIndexedStore;
+export function withEncryptedValues(
+	inner: McpOAuthStore,
+	options: McpEncryptedStoreOptions,
+): McpOAuthStore;
 export function withEncryptedValues(
 	inner: McpOAuthStore,
 	options: McpEncryptedStoreOptions,
@@ -103,7 +117,7 @@ export function withEncryptedValues(
 		return plaintext;
 	};
 
-	return {
+	const store = {
 		get: async (key) => decryptFor(key, await inner.get(key)),
 		set: async (key, value, opts) => inner.set(key, encrypt(key, value, activeId, activeKey), opts),
 		setIfAbsent: async (key, value, opts) =>
@@ -111,6 +125,18 @@ export function withEncryptedValues(
 		take: async (key) => decryptFor(key, await inner.take(key)),
 		delete: async (key) => inner.delete(key),
 	} satisfies McpOAuthStore;
+	if (!isMcpOAuthIndexedStore(inner)) return store;
+	const indexed: McpOAuthIndexedStore = {
+		...store,
+		listByIndex: async (index) => {
+			const entries = await inner.listByIndex(index);
+			return entries.flatMap((entry) => {
+				const value = decryptFor(entry.key, entry.value);
+				return value === undefined ? [] : [{ key: entry.key, value }];
+			});
+		},
+	};
+	return indexed;
 }
 
 function encrypt(storageKey: string, value: string, keyId: string, key: Buffer): string {

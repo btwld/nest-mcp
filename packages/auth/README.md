@@ -156,12 +156,18 @@ against a remote JWKS (requires `jose`).
 
 `McpOAuthStore` is a bounded, TTL-first contract that maps one-to-one onto Redis primitives
 (`GET`/`SET EX`/`SET NX EX`/`GETDEL`/`DEL`) with no scan operations, so a distributed adapter needs
-no API change. Implementations compose:
+no API change. The optional `McpOAuthIndexedStore` face adds one listing operation,
+`listByIndex(tag)`, for records written with an `index` tag (a Redis set per tag, or an indexed
+column); the proxy needs it only to list a user's grants (`isMcpOAuthIndexedStore` tells whether a
+store has it). Implementations compose:
 
-- `McpMemoryOAuthStore` — bounded in-memory; rejects writes at capacity rather than evicting live records.
+- `McpMemoryOAuthStore` — bounded in-memory; rejects writes at capacity rather than evicting live
+  records. Indexed.
 - `McpDiskOAuthStore` — single-node filesystem persistence with an atomic, cross-process `take`.
+  Indexed (a listing reads every record file).
 - `withEncryptedValues(store, { keys })` — AES-256-GCM at rest with key rotation; the AEAD binds each
-  ciphertext to its key id and storage key so records cannot be relocated.
+  ciphertext to its key id and storage key so records cannot be relocated. Indexed when the wrapped
+  store is; tags stay in clear (the proxy's are hashes).
 
 ```ts
 import { McpDiskOAuthStore, withEncryptedValues } from "@nest-mcp/auth/stores";
@@ -185,6 +191,22 @@ Hosts whose sign-in is not a redirectable OAuth/OIDC server (a client-side ident
 configure `hostSignIn` instead of an upstream: after consent the browser signs in on the host's own
 page, and the host completes the transaction with `completeHostSignIn()`, which returns the proxy
 callback URL carrying a single-use code bound to the transaction and its session cookie.
+
+### Revocation and authorized applications
+
+The proxy serves RFC 7009 revocation at `POST /oauth/revoke`, advertised as `revocation_endpoint`.
+Revoking a refresh token (or an access token issued to the grant's own client) ends its whole grant:
+the grant's access tokens are refused at once and its refresh handles stop working. Unknown or
+already-revoked tokens answer `200`, as the RFC requires.
+
+For a host's own "authorized applications" page, `listGrants(subject)` returns the live grants of one
+subject (grant id, client id and name, resource, scopes, `createdAt`, `expiresAt`, `lastUsedAt`) and
+`revokeGrant(grantId, { subject })` revokes one of them. Listing needs an indexed token store:
+
+```ts
+const grants = await proxy.listGrants(user.subject);
+const revoked = await proxy.revokeGrant(grants[0].grantId, { subject: user.subject }); // true
+```
 
 ## NestJS
 

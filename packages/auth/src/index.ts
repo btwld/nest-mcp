@@ -53,8 +53,10 @@ export type {
 export { hashClientSecret, verifyClientSecret } from "./proxy/client-secret.ts";
 export { McpOAuthProxy } from "./proxy/mcp-oauth-proxy.ts";
 export type {
+	McpOAuthGrantSummary,
 	McpOAuthProxyOptions,
 	McpOAuthProxyTtl,
+	McpOAuthRevokeGrantOptions,
 	McpUpstreamSubjectResolver,
 } from "./proxy/mcp-oauth-proxy.ts";
 export type { McpOAuthClient, McpOAuthClientResolver } from "./proxy/http.ts";
@@ -119,8 +121,11 @@ export type {
 	McpEncryptedStoreOptions,
 	McpOAuthEncryptionKey,
 } from "./stores/index.ts";
+export { isMcpOAuthIndexedStore } from "./stores/store.types.ts";
 export type {
+	McpOAuthIndexedStore,
 	McpOAuthStore,
+	McpOAuthStoreEntry,
 	McpOAuthStoreMaintenance,
 	McpOAuthStoreWriteOptions,
 } from "./stores/store.types.ts";

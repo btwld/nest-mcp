@@ -277,6 +277,35 @@ grant (its live access tokens are denied by `gid`), and a thrown error answers
 `temporarily_unavailable` and restores the refresh handle. Without it, a grant keeps refreshing until
 it expires, since there is no upstream refresh to fail.
 
+**Revocation and grant management.** The proxy serves RFC 7009 token revocation at
+`POST /oauth/revoke` and advertises it as `revocation_endpoint` (with
+`revocation_endpoint_auth_methods_supported`). The client authenticates as at `/token` (a public
+client sends `client_id`). Revoking a refresh token, or an access token issued to the grant's own
+client, ends the whole grant: a `gid` deny marker is written first (it outlives an access token by a
+margin), then the grant is deleted, so its access tokens are refused at once and its refresh handles
+answer `invalid_grant`. An unknown, expired or already-revoked token answers an empty `200`, as the RFC
+requires; a token issued to another client is refused with `unauthorized_client`, and a token-exchange
+(delegated) access token answers `unsupported_token_type`, since only whole grants can be revoked. A
+store failure while the presented token is checked answers `temporarily_unavailable` (503), never a
+success, so the client retries. Access tokens never outlive their grant (a refresh near the grant's
+expiry gets a shorter one), and an access token that still verifies within the clock skew after its
+grant expired is denied by grant id when revoked.
+
+Hosts can also offer users an "authorized applications" page. `proxy.listGrants(subject)` returns the
+live grants of one subject (the `sub` of their access tokens) — grant id, client id and the client
+name shown on the consent screen, resource, scopes, `createdAt`, `expiresAt`, and `lastUsedAt` (when
+tokens were last issued for it) — and `proxy.revokeGrant(grantId, { subject })` revokes one, but only
+if it belongs to that subject. In Nest these are `McpOAuthService.listGrants(serverName, subject)` and
+`McpOAuthService.revokeGrant(serverName, grantId, { subject })`; expose them only behind the host's
+own authentication, with the subject taken from the signed-in user. Listing needs a token store that
+implements the optional `McpOAuthIndexedStore` face (`listByIndex`): every grant write carries an
+index tag derived from a hash of the subject (never the subject in clear), and the store returns the
+live records written with a tag. `McpMemoryOAuthStore` and `McpDiskOAuthStore` implement it (the disk
+store by reading every record file), and `withEncryptedValues` passes it through when the wrapped
+store has it; a distributed adapter maps it onto a Redis set per tag or an indexed column. Grants
+written before the index existed are not listed until they are re-written, and revoking still works
+for them by id.
+
 The consent page's CSP lists the consent post's redirect targets (the sign-in page or upstream
 authorization endpoint, and the client's redirect URI) in `form-action`, because browsers apply that
 directive to redirects after a form submission. A custom consent renderer receives them as

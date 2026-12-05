@@ -10,6 +10,7 @@ export type McpOAuthRecordKind =
 	| "code"
 	| "code-spent"
 	| "grant"
+	| "grant-used"
 	| "refresh"
 	| "refresh-spent"
 	| "client"
@@ -19,6 +20,15 @@ export type McpOAuthRecordKind =
 /** `nest-mcp.oauth.v1:{issuerFp}:{kind}:{id}` — the only key shape written to any store. */
 export function recordKey(issuerFp: string, kind: McpOAuthRecordKind, id: string): string {
 	return `nest-mcp.oauth.v1:${issuerFp}:${kind}:${id}`;
+}
+
+/**
+ * The index tag every grant of `subject` is written with (see
+ * `McpOAuthIndexedStore`): issuer-namespaced, and a hash, so a store never
+ * holds the subject in an index in clear.
+ */
+export function grantIndexTag(issuerFp: string, subject: string): string {
+	return `nest-mcp.oauth.v1:${issuerFp}:grants-of:${sha256Base64Url(subject)}`;
 }
 
 /** The authorization transaction created at `/authorize`, taken at `/callback`. */
@@ -63,6 +73,8 @@ export interface McpCodeRecord {
 export interface McpGrantRecord {
 	readonly grantId: string;
 	readonly clientId: string;
+	/** The client name the user saw on the consent screen; absent on older grants. */
+	readonly clientName?: string;
 	readonly subject: string;
 	readonly tenantId?: string;
 	readonly resource: string;
@@ -80,6 +92,13 @@ export interface McpGrantRecord {
 	};
 	readonly generation: number;
 	readonly createdAt: number;
+	/** When the grant expires (epoch ms); absent on older grants. */
+	readonly expiresAt?: number;
+}
+
+/** When tokens were last issued for a grant, kept apart from the grant record. */
+export interface McpGrantUsedRecord {
+	readonly at: number;
 }
 
 /** A refresh handle, keyed by sha256(handle); rotated on every use. */
