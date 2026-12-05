@@ -1,6 +1,6 @@
 {
 	"name": "@nest-mcp/gateway",
-	"version": "2.1.0",
+	"version": "2.2.0",
 	"description": "Policy-enforced MCP v2 gateway composition for aggregating upstream MCP clients.",
 	"type": "module",
 	"sideEffects": false,
