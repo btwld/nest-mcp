@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
+	isMcpOAuthIndexedStore,
 	McpMemoryOAuthStore,
 	McpOAuthStoreDecryptError,
 	withEncryptedValues,
 } from "../src/stores/index.ts";
+import type { McpOAuthStore } from "../src/stores/index.ts";
 
 const KEY_A = { id: "k1", secret: randomBytes(32) };
 const KEY_B = { id: "k2", secret: randomBytes(32) };
@@ -19,6 +21,30 @@ describe("withEncryptedValues", () => {
 		const raw = await inner.get(RECORD_KEY);
 		expect(raw).toMatch(/^v1\.k1\./);
 		expect(raw).not.toContain("sensitive-value");
+	});
+
+	it("passes index listings through, decrypted, only when the wrapped store has them", async () => {
+		const inner = new McpMemoryOAuthStore({ now: () => 0 });
+		const store = withEncryptedValues(inner, { keys: [KEY_A] });
+		await store.set(RECORD_KEY, "sensitive-value", { ttlSeconds: 60, index: "tag" });
+		expect(await store.listByIndex("tag")).toEqual([{ key: RECORD_KEY, value: "sensitive-value" }]);
+		expect((await inner.listByIndex("tag"))[0]?.value).not.toContain("sensitive-value");
+		// A record that does not decrypt (here: relocated under another key) is left out.
+		const envelope = await inner.get(RECORD_KEY);
+		await inner.set("nest-mcp.oauth.v1:issuer:grant:g2", envelope ?? "", {
+			ttlSeconds: 60,
+			index: "tag",
+		});
+		expect(await store.listByIndex("tag")).toHaveLength(1);
+
+		const plain: McpOAuthStore = {
+			get: async (key) => inner.get(key),
+			set: async (key, value, options) => inner.set(key, value, options),
+			setIfAbsent: async (key, value, options) => inner.setIfAbsent(key, value, options),
+			take: async (key) => inner.take(key),
+			delete: async (key) => inner.delete(key),
+		};
+		expect(isMcpOAuthIndexedStore(withEncryptedValues(plain, { keys: [KEY_A] }))).toBe(false);
 	});
 
 	it("treats an AAD-mismatched (relocated) record as missing", async () => {

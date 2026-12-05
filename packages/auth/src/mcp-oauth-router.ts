@@ -5,7 +5,7 @@ export interface McpOAuthRouterOptions {
 	readonly proxy: McpOAuthProxy;
 	/** Route prefix for the `/oauth/*` endpoints (well-known paths stay at root). */
 	readonly basePath?: string;
-	/** Max form-body bytes read from the token/consent endpoints. */
+	/** Max form-body bytes read from the token/revoke/consent endpoints. */
 	readonly maxBodyBytes?: number;
 }
 
@@ -69,6 +69,10 @@ export function createMcpOAuthRouter(options: McpOAuthRouterOptions): McpOAuthRo
 		if (path === route("/oauth/token")) {
 			if (method !== "POST") return methodNotAllowed();
 			return proxy.token(request, await readForm(request, dispatch?.parsedBody, maxBodyBytes));
+		}
+		if (path === route("/oauth/revoke")) {
+			if (method !== "POST") return methodNotAllowed();
+			return proxy.revoke(request, await readForm(request, dispatch?.parsedBody, maxBodyBytes));
 		}
 		return undefined;
 	};

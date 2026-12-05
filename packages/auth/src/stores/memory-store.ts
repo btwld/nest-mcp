@@ -1,6 +1,7 @@
 import { McpOAuthConfigError } from "../mcp-oauth.errors.ts";
 import type {
-	McpOAuthStore,
+	McpOAuthIndexedStore,
+	McpOAuthStoreEntry,
 	McpOAuthStoreMaintenance,
 	McpOAuthStoreWriteOptions,
 } from "./store.types.ts";
@@ -34,6 +35,7 @@ interface StoredRecord {
 	readonly value: string;
 	readonly expiresAt: number;
 	readonly kind: string;
+	readonly index?: string;
 }
 
 const DEFAULT_MAX_ENTRIES = 10_000;
@@ -44,7 +46,7 @@ const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
  * Overflow rejects the write rather than evicting: silently dropping a live
  * authorization artifact presents as unexplained login failures.
  */
-export class McpMemoryOAuthStore implements McpOAuthStore, McpOAuthStoreMaintenance {
+export class McpMemoryOAuthStore implements McpOAuthIndexedStore, McpOAuthStoreMaintenance {
 	readonly #records = new Map<string, StoredRecord>();
 	readonly #kindCounts = new Map<string, number>();
 	readonly #maxEntries: number;
@@ -111,6 +113,15 @@ export class McpMemoryOAuthStore implements McpOAuthStore, McpOAuthStoreMaintena
 		if (record !== undefined) this.#remove(key, record);
 	}
 
+	async listByIndex(index: string): Promise<readonly McpOAuthStoreEntry[]> {
+		const entries: McpOAuthStoreEntry[] = [];
+		for (const [key, record] of this.#records) {
+			if (record.index !== index) continue;
+			if (this.#liveRecord(key) !== undefined) entries.push({ key, value: record.value });
+		}
+		return entries;
+	}
+
 	async sweep(): Promise<void> {
 		const now = this.#now();
 		for (const [key, record] of this.#records) {
@@ -155,6 +166,7 @@ export class McpMemoryOAuthStore implements McpOAuthStore, McpOAuthStoreMaintena
 			value,
 			kind,
 			expiresAt: this.#now() + options.ttlSeconds * 1_000,
+			...(options.index === undefined ? {} : { index: options.index }),
 		});
 		this.#kindCounts.set(kind, (this.#kindCounts.get(kind) ?? 0) + 1);
 	}

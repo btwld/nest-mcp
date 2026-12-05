@@ -1,9 +1,12 @@
 export type {
 	MaybePromise,
+	McpOAuthIndexedStore,
 	McpOAuthStore,
+	McpOAuthStoreEntry,
 	McpOAuthStoreMaintenance,
 	McpOAuthStoreWriteOptions,
 } from "./store.types.ts";
+export { isMcpOAuthIndexedStore } from "./store.types.ts";
 export { McpMemoryOAuthStore, McpOAuthStoreCapacityError } from "./memory-store.ts";
 export type { McpMemoryOAuthStoreOptions } from "./memory-store.ts";
 export { McpOAuthStoreDecryptError, withEncryptedValues } from "./encrypted-store.ts";

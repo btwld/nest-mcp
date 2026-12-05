@@ -14,6 +14,7 @@ import { createMcpProxyTokenVerifier } from "../mcp-oauth-verifier.ts";
 import { buildMcpAuthorizationServerMetadata } from "../mcp-oauth-metadata.ts";
 import { isClientIdMetadataUrl } from "../cimd/client-id-metadata.ts";
 import type { McpClientIdMetadataResolver } from "../cimd/client-id-metadata.ts";
+import { isMcpOAuthIndexedStore } from "../stores/store.types.ts";
 import type { McpOAuthStore } from "../stores/store.types.ts";
 import type { McpUpstreamAdapter } from "../upstream/mcp-oauth-upstream.ts";
 import { renderDefaultConsent } from "./consent.ts";
@@ -26,8 +27,20 @@ import type {
 } from "./host-sign-in.ts";
 import { isS256Method, isValidS256Challenge, verifyPkceS256 } from "./pkce.ts";
 import { verifyClientSecret } from "./client-secret.ts";
-import { decodeRecord, encodeRecord, issuerFingerprint, recordKey } from "./records.ts";
-import type { McpAuthzRecord, McpCodeRecord, McpGrantRecord, McpRefreshRecord } from "./records.ts";
+import {
+	decodeRecord,
+	encodeRecord,
+	grantIndexTag,
+	issuerFingerprint,
+	recordKey,
+} from "./records.ts";
+import type {
+	McpAuthzRecord,
+	McpCodeRecord,
+	McpGrantRecord,
+	McpGrantUsedRecord,
+	McpRefreshRecord,
+} from "./records.ts";
 import {
 	isSameOriginRequest,
 	jsonResponse,
@@ -44,6 +57,11 @@ import type { McpOAuthClient, McpOAuthClientResolver } from "./http.ts";
 const COOKIE_AUTHZ_PREFIX = "__Host-nest_mcp_authz_";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
+/**
+ * How much longer than an access token a revocation marker lives, so a token
+ * minted by a refresh that raced the revocation cannot outlive its marker.
+ */
+const REVOCATION_MARGIN_SECONDS = 60;
 
 /** Token-endpoint auth methods the proxy can actually enforce at `/token`. */
 const SUPPORTED_CLIENT_AUTH_METHODS = new Set<McpOAuthClient["tokenEndpointAuthMethod"]>([
@@ -81,6 +99,31 @@ export type McpUpstreamSubjectResolver = (
 	readonly tenantId?: string;
 };
 
+/** A live grant, as {@link McpOAuthProxy.listGrants} returns it. Never carries token material. */
+export interface McpOAuthGrantSummary {
+	readonly grantId: string;
+	readonly clientId: string;
+	/** The client name shown on the consent screen; absent for grants made before it was recorded. */
+	readonly clientName?: string;
+	/** The access-token subject (`sub`). */
+	readonly subject: string;
+	readonly tenantId?: string;
+	readonly resource: string;
+	readonly scope: readonly string[];
+	/** When the user approved the client (epoch ms). */
+	readonly createdAt: number;
+	/** When the grant ends unless revoked first (epoch ms). */
+	readonly expiresAt: number;
+	/** When tokens were last issued for the grant (code exchange or refresh), epoch ms. */
+	readonly lastUsedAt?: number;
+}
+
+/** Options of {@link McpOAuthProxy.revokeGrant}. */
+export interface McpOAuthRevokeGrantOptions {
+	/** Revoke only if the grant belongs to this subject (`sub`); otherwise it is left alone. */
+	readonly subject?: string;
+}
+
 export interface McpOAuthProxyOptions {
 	/** This server's own issuer (origin, no trailing slash). */
 	readonly issuer: string;
@@ -95,7 +138,10 @@ export interface McpOAuthProxyOptions {
 	/** Host-managed sign-in on the host's own page, for hosts without a redirectable IdP. */
 	readonly hostSignIn?: McpHostSignInOptions;
 	readonly stateStore: McpOAuthStore;
-	/** Defaults to `stateStore`. */
+	/**
+	 * Defaults to `stateStore`. Holds grants; {@link McpOAuthProxy.listGrants}
+	 * needs it to implement `McpOAuthIndexedStore`.
+	 */
 	readonly tokenStore?: McpOAuthStore;
 	readonly cimd?: McpClientIdMetadataResolver;
 	readonly clientResolver?: McpOAuthClientResolver;
@@ -179,6 +225,7 @@ export class McpOAuthProxy {
 				? {}
 				: { scopesSupported: options.scopesSupported }),
 			clientIdMetadataDocumentSupported: options.cimd !== undefined,
+			revocationSupported: true,
 		});
 		this.#verifier = createMcpProxyTokenVerifier({
 			ring: this.#ring,
@@ -198,12 +245,104 @@ export class McpOAuthProxy {
 		});
 	}
 
-	/** Deletes a grant and denies its still-valid access tokens (keyed by gid). */
+	/**
+	 * Denies a grant's still-valid access tokens (keyed by gid), then deletes
+	 * the grant, which strands its refresh handles. The marker is written first
+	 * so a refresh that re-writes the grant concurrently either finds the marker
+	 * (and undoes its write) or has its write deleted.
+	 */
 	async #revokeGrant(grantId: string): Promise<void> {
-		await this.#tokenStore.delete(recordKey(this.#issuerFp, "grant", grantId));
 		await this.#tokenStore.set(recordKey(this.#issuerFp, "jti-deny", grantId), "1", {
-			ttlSeconds: this.#ttl.accessTokenSeconds,
+			ttlSeconds: this.#ttl.accessTokenSeconds + REVOCATION_MARGIN_SECONDS,
 		});
+		await this.#tokenStore.delete(recordKey(this.#issuerFp, "grant", grantId));
+		await this.#tokenStore.delete(recordKey(this.#issuerFp, "grant-used", grantId));
+	}
+
+	async #isGrantRevoked(grantId: string): Promise<boolean> {
+		return (
+			(await this.#tokenStore.get(recordKey(this.#issuerFp, "jti-deny", grantId))) !== undefined
+		);
+	}
+
+	/** Writes a grant with its subject index tag, for the time it has left. */
+	async #writeGrant(grant: McpGrantRecord): Promise<void> {
+		const expiresAt = this.#grantExpiry(grant);
+		await this.#tokenStore.set(
+			recordKey(this.#issuerFp, "grant", grant.grantId),
+			encodeRecord(grant),
+			{
+				ttlSeconds: Math.max(1, Math.ceil((expiresAt - this.#now()) / 1_000)),
+				index: grantIndexTag(this.#issuerFp, grant.subject),
+			},
+		);
+	}
+
+	#grantExpiry(grant: McpGrantRecord): number {
+		return grant.expiresAt ?? grant.createdAt + this.#ttl.grantSeconds * 1_000;
+	}
+
+	/**
+	 * The live grants of one subject — the `sub` of the access tokens they
+	 * issue — newest first, for a host's "authorized applications" page.
+	 * Requires a token store implementing `McpOAuthIndexedStore`; grants
+	 * written before the index existed are not listed. Store faults propagate.
+	 */
+	async listGrants(subject: string): Promise<readonly McpOAuthGrantSummary[]> {
+		if (!isMcpOAuthIndexedStore(this.#tokenStore)) {
+			throw new McpOAuthConfigError(
+				"INVALID_OPTIONS",
+				"Listing grants requires a token store that implements listByIndex (McpOAuthIndexedStore).",
+			);
+		}
+		const prefix = recordKey(this.#issuerFp, "grant", "");
+		const entries = await this.#tokenStore.listByIndex(grantIndexTag(this.#issuerFp, subject));
+		const grants = entries
+			.filter((entry) => entry.key.startsWith(prefix))
+			.map((entry) => decodeRecord<McpGrantRecord>(entry.value))
+			.filter(
+				(grant): grant is McpGrantRecord =>
+					grant !== undefined &&
+					grant.subject === subject &&
+					this.#grantExpiry(grant) > this.#now(),
+			);
+		const summaries = await Promise.all(
+			grants.map(async (grant) => {
+				const used = decodeRecord<McpGrantUsedRecord>(
+					await this.#tokenStore.get(recordKey(this.#issuerFp, "grant-used", grant.grantId)),
+				);
+				return Object.freeze({
+					grantId: grant.grantId,
+					clientId: grant.clientId,
+					...(grant.clientName === undefined ? {} : { clientName: grant.clientName }),
+					subject: grant.subject,
+					...(grant.tenantId === undefined ? {} : { tenantId: grant.tenantId }),
+					resource: grant.resource,
+					scope: Object.freeze([...grant.scope]),
+					createdAt: grant.createdAt,
+					expiresAt: this.#grantExpiry(grant),
+					...(typeof used?.at === "number" ? { lastUsedAt: used.at } : {}),
+				} satisfies McpOAuthGrantSummary);
+			}),
+		);
+		return summaries.toSorted((a, b) => b.createdAt - a.createdAt);
+	}
+
+	/**
+	 * Revokes a grant: its refresh handles stop working and its access tokens
+	 * are refused by this proxy's verifier at once. With `subject`, only a grant
+	 * of that subject is revoked. Returns whether a live grant was revoked.
+	 * Store faults propagate.
+	 */
+	async revokeGrant(grantId: string, options?: McpOAuthRevokeGrantOptions): Promise<boolean> {
+		if (typeof grantId !== "string" || grantId.length === 0) return false;
+		const grant = decodeRecord<McpGrantRecord>(
+			await this.#tokenStore.get(recordKey(this.#issuerFp, "grant", grantId)),
+		);
+		if (grant === undefined) return false;
+		if (options?.subject !== undefined && grant.subject !== options.subject) return false;
+		await this.#revokeGrant(grantId);
+		return true;
 	}
 
 	/** SDK `OAuthTokenVerifier` for the tokens this proxy mints. */
@@ -610,21 +749,22 @@ export class McpOAuthProxy {
 			};
 		}
 		const grantId = randomToken(18);
+		const createdAt = this.#now();
 		const grant: McpGrantRecord = {
 			grantId,
 			clientId: record.clientId,
+			clientName: record.clientName,
 			subject,
 			resource: record.resource,
 			scope: record.scope,
 			...(upstreamTokens === undefined ? {} : { upstream: upstreamTokens }),
 			...(account === undefined ? {} : { account }),
 			generation: 0,
-			createdAt: this.#now(),
+			createdAt,
+			expiresAt: createdAt + this.#ttl.grantSeconds * 1_000,
 			...(tenantId === undefined ? {} : { tenantId }),
 		};
-		await this.#tokenStore.set(recordKey(this.#issuerFp, "grant", grantId), encodeRecord(grant), {
-			ttlSeconds: this.#ttl.grantSeconds,
-		});
+		await this.#writeGrant(grant);
 		const authorizationCode = randomToken();
 		const codeRecord: McpCodeRecord = {
 			clientId: record.clientId,
@@ -665,6 +805,77 @@ export class McpOAuthProxy {
 			// a raw 500; map to a spec-compliant retryable error.
 			return storeFaultResponse(error);
 		}
+	}
+
+	/**
+	 * POST /oauth/revoke — RFC 7009 token revocation. The client authenticates
+	 * as at `/token` (public clients send `client_id`). Revoking a refresh
+	 * token, or an access token issued to the grant's own client, ends the
+	 * whole grant: its refresh handles stop working and its access tokens are
+	 * refused at once. An unknown, expired or already-revoked token answers 200,
+	 * as the RFC requires. A token issued to another client is refused with
+	 * `unauthorized_client`; a token-exchange (delegated) access token cannot
+	 * be revoked on its own and answers `unsupported_token_type`.
+	 * `token_type_hint` is accepted and not needed: the two token kinds cannot
+	 * be confused.
+	 */
+	async revoke(request: Request, form: URLSearchParams): Promise<Response> {
+		try {
+			return await this.#revoke(request, form);
+		} catch (error) {
+			return storeFaultResponse(error);
+		}
+	}
+
+	async #revoke(request: Request, form: URLSearchParams): Promise<Response> {
+		const presentedClientId = clientIdFrom(request, form);
+		if (presentedClientId === undefined) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidClient, "client_id is required.");
+		}
+		const token = form.get("token");
+		if (token === null || token.length === 0) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidRequest, "Missing token.");
+		}
+		const client = await this.#resolveClient(presentedClientId);
+		if (client === undefined) {
+			return oauthErrorResponse(401, OAuthErrorCode.InvalidClient, "Unknown client.");
+		}
+		const authFailure = this.#authenticateClient(request, form, client);
+		if (authFailure !== undefined) return authFailure;
+
+		// Access tokens are JWTs; refresh handles are opaque base64url (no dots).
+		if (token.includes(".")) {
+			let info;
+			try {
+				info = await this.#verifier.verifyAccessToken(token);
+			} catch {
+				return revokedResponse(); // expired, revoked or not ours: nothing to revoke
+			}
+			if (info.clientId !== client.clientId) return notIssuedToClient();
+			const gid = grantIdFromAuthInfo(info);
+			if (gid === undefined) return revokedResponse();
+			const grant = decodeRecord<McpGrantRecord>(
+				await this.#tokenStore.get(recordKey(this.#issuerFp, "grant", gid)),
+			);
+			if (grant === undefined) return revokedResponse();
+			if (grant.clientId !== client.clientId) {
+				return oauthErrorResponse(
+					400,
+					OAuthErrorCode.UnsupportedTokenType,
+					"Delegated access tokens cannot be revoked; revoke the subject token's grant.",
+				);
+			}
+			await this.#revokeGrant(gid);
+			return revokedResponse();
+		}
+
+		const refreshKey = recordKey(this.#issuerFp, "refresh", sha256Base64Url(token));
+		const record = decodeRecord<McpRefreshRecord>(await this.#tokenStore.get(refreshKey));
+		if (record === undefined) return revokedResponse();
+		if (record.clientId !== client.clientId) return notIssuedToClient();
+		await this.#revokeGrant(record.grantId);
+		await this.#tokenStore.delete(refreshKey);
+		return revokedResponse();
 	}
 
 	/** Loads the upstream tokens behind a verified access token (for gateway delegation). */
@@ -848,12 +1059,10 @@ export class McpOAuthProxy {
 							: { expiresAt: Math.floor(this.#now() / 1_000) + tokens.expires_in }),
 					},
 					generation: grant.generation + 1,
+					// An upstream refresh renews the grant for its full lifetime.
+					expiresAt: this.#now() + this.#ttl.grantSeconds * 1_000,
 				};
-				await this.#tokenStore.set(
-					recordKey(this.#issuerFp, "grant", grant.grantId),
-					encodeRecord(nextGrant),
-					{ ttlSeconds: this.#ttl.grantSeconds },
-				);
+				await this.#writeGrant(nextGrant);
 			} catch {
 				// Restore the consumed handle at the same generation; clear the reuse marker.
 				await restoreHandle();
@@ -862,6 +1071,12 @@ export class McpOAuthProxy {
 					OAuthErrorCode.TemporarilyUnavailable,
 					"Upstream refresh failed.",
 				);
+			}
+			// A revocation that raced this refresh may have run before the write
+			// above; undo the write rather than resurrect the grant.
+			if (await this.#isGrantRevoked(grant.grantId)) {
+				await this.#revokeGrant(grant.grantId);
+				return oauthErrorResponse(400, OAuthErrorCode.InvalidGrant, "Grant not found.");
 			}
 		}
 		return this.#issueTokens(nextGrant, scope);
@@ -1010,6 +1225,11 @@ export class McpOAuthProxy {
 			jti: randomToken(16),
 			...(grant.tenantId === undefined ? {} : { tid: grant.tenantId }),
 		});
+		await this.#tokenStore.set(
+			recordKey(this.#issuerFp, "grant-used", grant.grantId),
+			encodeRecord({ at: this.#now() } satisfies McpGrantUsedRecord),
+			{ ttlSeconds: this.#ttl.grantSeconds },
+		);
 		const refreshHandle = randomToken();
 		const refreshRecord: McpRefreshRecord = {
 			grantId: grant.grantId,
@@ -1279,6 +1499,20 @@ function sanitizeUpstreamError(error: string): string {
 		"unsupported_response_type",
 	]);
 	return known.has(error) ? error : "server_error";
+}
+
+/** RFC 7009 §2.1: a token issued to another client is refused, not revoked. */
+function notIssuedToClient(): Response {
+	return oauthErrorResponse(
+		400,
+		OAuthErrorCode.UnauthorizedClient,
+		"The token was not issued to this client.",
+	);
+}
+
+/** RFC 7009 §2.2: an empty 200, whether or not there was anything to revoke. */
+function revokedResponse(): Response {
+	return new Response(null, { status: 200, headers: { "cache-control": "no-store" } });
 }
 
 /** JSON `temporarily_unavailable` (token endpoint) for a storage/backend fault. */

@@ -10,6 +10,8 @@ export interface McpAuthorizationServerMetadataInput {
 	readonly clientIdMetadataDocumentSupported?: boolean;
 	/** True when the proxy exposes a Dynamic Client Registration endpoint. */
 	readonly registrationSupported?: boolean;
+	/** True when the proxy exposes an RFC 7009 token revocation endpoint (`/oauth/revoke`). */
+	readonly revocationSupported?: boolean;
 }
 
 /**
@@ -43,6 +45,16 @@ export function buildMcpAuthorizationServerMetadata(
 			: { scopes_supported: [...input.scopesSupported] }),
 		...(input.registrationSupported === true
 			? { registration_endpoint: endpoint("/oauth/register") }
+			: {}),
+		...(input.revocationSupported === true
+			? {
+					revocation_endpoint: endpoint("/oauth/revoke"),
+					revocation_endpoint_auth_methods_supported: [
+						"none",
+						"client_secret_basic",
+						"client_secret_post",
+					],
+				}
 			: {}),
 	};
 	const parsed = OAuthMetadataSchema.safeParse(metadata);

@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { McpDiskOAuthStore } from "../src/stores/index.ts";
 
+function byKey(a: { readonly key: string }, b: { readonly key: string }): number {
+	return a.key.localeCompare(b.key);
+}
+
 describe("McpDiskOAuthStore", () => {
 	let dir: string;
 	let clock: number;
@@ -16,6 +20,24 @@ describe("McpDiskOAuthStore", () => {
 	});
 	afterEach(async () => {
 		await rm(dir, { recursive: true, force: true });
+	});
+
+	it("lists live records by index tag", async () => {
+		await store.set("k:1", "one", { ttlSeconds: 60, index: "tag-a" });
+		await store.set("k:2", "two", { ttlSeconds: 10, index: "tag-a" });
+		expect(await store.setIfAbsent("k:3", "three", { ttlSeconds: 60, index: "tag-a" })).toBe(true);
+		await store.set("k:4", "four", { ttlSeconds: 60, index: "tag-b" });
+		await store.set("k:5", "five", { ttlSeconds: 60 });
+		expect([...(await store.listByIndex("tag-a"))].toSorted(byKey)).toEqual([
+			{ key: "k:1", value: "one" },
+			{ key: "k:2", value: "two" },
+			{ key: "k:3", value: "three" },
+		]);
+		await store.delete("k:1");
+		await store.take("k:3");
+		clock += 10_001;
+		expect(await store.listByIndex("tag-a")).toEqual([]);
+		expect(await store.listByIndex("tag-b")).toEqual([{ key: "k:4", value: "four" }]);
 	});
 
 	it("round-trips values and expires by TTL", async () => {
