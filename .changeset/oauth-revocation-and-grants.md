@@ -18,5 +18,9 @@ Token revocation and per-subject grant management for the OAuth authorization-se
   it; every other operation works with any `McpOAuthStore`.
 - Grants now record the client name shown on the consent screen, their expiry, and when tokens were
   last issued for them. A grant revocation writes the access-token deny marker before deleting the
-  grant, and the marker outlives an access token by a margin, so a refresh racing the revocation
-  cannot bring the grant back.
+  grant, and the marker outlives an access token by the verifier's largest clock skew plus a minute,
+  so a refresh racing the revocation cannot bring the grant back.
+- An access token never outlives its grant: a refresh close to the grant's expiry gets a shorter
+  token (`expires_in` says how long). Revoking an access token that still verifies after its grant
+  expired denies it by grant id, and a store failure while checking a presented token answers
+  `temporarily_unavailable` (503) instead of reporting it revoked.

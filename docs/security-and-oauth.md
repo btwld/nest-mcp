@@ -285,7 +285,11 @@ client, ends the whole grant: a `gid` deny marker is written first (it outlives 
 margin), then the grant is deleted, so its access tokens are refused at once and its refresh handles
 answer `invalid_grant`. An unknown, expired or already-revoked token answers an empty `200`, as the RFC
 requires; a token issued to another client is refused with `unauthorized_client`, and a token-exchange
-(delegated) access token answers `unsupported_token_type`, since only whole grants can be revoked.
+(delegated) access token answers `unsupported_token_type`, since only whole grants can be revoked. A
+store failure while the presented token is checked answers `temporarily_unavailable` (503), never a
+success, so the client retries. Access tokens never outlive their grant (a refresh near the grant's
+expiry gets a shorter one), and an access token that still verifies within the clock skew after its
+grant expired is denied by grant id when revoked.
 
 Hosts can also offer users an "authorized applications" page. `proxy.listGrants(subject)` returns the
 live grants of one subject (the `sub` of their access tokens) — grant id, client id and the client

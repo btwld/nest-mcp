@@ -1,4 +1,4 @@
-import { checkResourceAllowed, OAuthErrorCode } from "@modelcontextprotocol/server";
+import { checkResourceAllowed, OAuthError, OAuthErrorCode } from "@modelcontextprotocol/server";
 import type { OAuthTokens } from "@modelcontextprotocol/client";
 import type { OAuthMetadata, OAuthTokenVerifier } from "@modelcontextprotocol/server";
 import { McpOAuthConfigError } from "../mcp-oauth.errors.ts";
@@ -58,10 +58,12 @@ const COOKIE_AUTHZ_PREFIX = "__Host-nest_mcp_authz_";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 /**
- * How much longer than an access token a revocation marker lives, so a token
- * minted by a refresh that raced the revocation cannot outlive its marker.
+ * How much longer than an access token a revocation marker lives: the
+ * verifier's largest clock skew (120 s), so an access token cannot verify
+ * after its marker is gone, plus a minute for a refresh that raced the
+ * revocation and minted a token just after the marker was written.
  */
-const REVOCATION_MARGIN_SECONDS = 60;
+const REVOCATION_MARGIN_SECONDS = 180;
 
 /** Token-endpoint auth methods the proxy can actually enforce at `/token`. */
 const SUPPORTED_CLIENT_AUTH_METHODS = new Set<McpOAuthClient["tokenEndpointAuthMethod"]>([
@@ -848,8 +850,13 @@ export class McpOAuthProxy {
 			let info;
 			try {
 				info = await this.#verifier.verifyAccessToken(token);
-			} catch {
-				return revokedResponse(); // expired, revoked or not ours: nothing to revoke
+			} catch (error) {
+				// An invalid token (expired, revoked, not ours) has nothing to revoke.
+				// Anything else — the store failing the revocation lookup — is not an
+				// answer about the token: report temporarily_unavailable, so the client
+				// retries instead of believing a still-usable token was revoked.
+				if (error instanceof OAuthError) return revokedResponse();
+				throw error;
 			}
 			if (info.clientId !== client.clientId) return notIssuedToClient();
 			const gid = grantIdFromAuthInfo(info);
@@ -857,7 +864,13 @@ export class McpOAuthProxy {
 			const grant = decodeRecord<McpGrantRecord>(
 				await this.#tokenStore.get(recordKey(this.#issuerFp, "grant", gid)),
 			);
-			if (grant === undefined) return revokedResponse();
+			if (grant === undefined) {
+				// The grant has expired or was deleted, yet the token still verifies
+				// (within the verifier's clock skew of its expiry). Deny it by grant id
+				// anyway: its client was checked above, and the grant is gone.
+				await this.#revokeGrant(gid);
+				return revokedResponse();
+			}
 			if (grant.clientId !== client.clientId) {
 				return oauthErrorResponse(
 					400,
@@ -1211,7 +1224,16 @@ export class McpOAuthProxy {
 
 	async #issueTokens(grant: McpGrantRecord, scope: readonly string[]): Promise<Response> {
 		const now = Math.floor(this.#now() / 1_000);
-		const exp = now + this.#ttl.accessTokenSeconds;
+		// An access token never outlives its grant: once the grant expires there is
+		// nothing left to revoke it by, so a refresh just before expiry gets a
+		// shorter token instead of a full lifetime.
+		const exp = Math.min(
+			now + this.#ttl.accessTokenSeconds,
+			Math.floor(this.#grantExpiry(grant) / 1_000),
+		);
+		if (exp <= now) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidGrant, "Grant expired.");
+		}
 		const accessToken = signMcpAccessToken(this.#ring, {
 			iss: this.#issuer,
 			aud: grant.resource,
@@ -1244,7 +1266,7 @@ export class McpOAuthProxy {
 		return jsonResponse(200, {
 			access_token: accessToken,
 			token_type: "Bearer",
-			expires_in: this.#ttl.accessTokenSeconds,
+			expires_in: exp - now,
 			refresh_token: refreshHandle,
 			scope: scope.join(" "),
 		});

@@ -249,6 +249,62 @@ describe("McpOAuthProxy token revocation (RFC 7009)", () => {
 		expect(await isAccepted(harness, tokens.access_token)).toBe(false);
 	});
 
+	it("answers temporarily_unavailable, not success, when the store fails the revocation lookup", async () => {
+		let failDenyLookups = false;
+		harness = createHarness((now) => {
+			const inner = new McpMemoryOAuthStore({ now });
+			return {
+				get: async (key) => {
+					if (failDenyLookups && key.includes(":jti-deny:")) throw new Error("store down");
+					return inner.get(key);
+				},
+				set: async (key, value, options) => inner.set(key, value, options),
+				setIfAbsent: async (key, value, options) => inner.setIfAbsent(key, value, options),
+				take: async (key) => inner.take(key),
+				delete: async (key) => inner.delete(key),
+			};
+		});
+		const tokens = await signIn(harness, "user-1");
+		failDenyLookups = true;
+		const failed = await revoke(harness, { token: tokens.access_token, client_id: "client-1" });
+		expect(failed.status).toBe(503);
+		expect(await failed.json()).toMatchObject({ error: "temporarily_unavailable" });
+		// Nothing was revoked; once the store recovers the client retries and it takes effect.
+		failDenyLookups = false;
+		expect(await isAccepted(harness, tokens.access_token)).toBe(true);
+		expect(
+			(await revoke(harness, { token: tokens.access_token, client_id: "client-1" })).status,
+		).toBe(200);
+		expect(await isAccepted(harness, tokens.access_token)).toBe(false);
+	});
+
+	it("caps access tokens at their grant's expiry, and revokes one whose grant is already gone", async () => {
+		const tokens = await signIn(harness, "user-1");
+		const [grant] = await harness.proxy.listGrants("user-1");
+		const grantExpiry = grant?.expiresAt ?? 0;
+		// A refresh 100 seconds before the grant ends gets a 100-second token, not a full one.
+		harness.now = grantExpiry - 100_000;
+		const refreshed = await refresh(harness, tokens.refresh_token);
+		expect(refreshed.status).toBe(200);
+		const late: Tokens & { expires_in: number } = await refreshed.json();
+		expect(late.expires_in).toBe(100);
+		const claims: unknown = JSON.parse(
+			Buffer.from(late.access_token.split(".")[1] ?? "", "base64url").toString("utf8"),
+		);
+		expect(claims).toMatchObject({ exp: grantExpiry / 1_000 });
+
+		// Just past the grant's expiry the record is gone, but the token still verifies within
+		// the verifier's clock skew. Revoking it must deny it, not report a no-op as success.
+		harness.now = grantExpiry + 10_000;
+		expect(await harness.proxy.listGrants("user-1")).toEqual([]);
+		expect(await isAccepted(harness, late.access_token)).toBe(true);
+		const response = await revoke(harness, { token: late.access_token, client_id: "client-1" });
+		expect(response.status).toBe(200);
+		expect(await isAccepted(harness, late.access_token)).toBe(false);
+		// And the grant cannot be refreshed back to life.
+		expect((await refresh(harness, late.refresh_token)).status).toBe(400);
+	});
+
 	it("is served by the router at POST /oauth/revoke", async () => {
 		const tokens = await signIn(harness, "user-1");
 		const router = createMcpOAuthRouter({ proxy: harness.proxy });
@@ -330,11 +386,12 @@ describe("McpOAuthProxy grant listing and revocation by subject", () => {
 		expect(await harness.proxy.revokeGrant("")).toBe(false);
 	});
 
-	it("keeps refused access tokens refused until they would have expired anyway", async () => {
+	it("keeps refused access tokens refused until they no longer verify anyway", async () => {
 		const tokens = await signIn(harness, "user-1");
 		const [grant] = await harness.proxy.listGrants("user-1");
 		await harness.proxy.revokeGrant(grant?.grantId ?? "");
-		harness.now += 899_000;
+		// Past the token's expiry, but within the verifier's 30-second clock skew.
+		harness.now += 925_000;
 		expect(await isAccepted(harness, tokens.access_token)).toBe(false);
 	});
 
