@@ -1,6 +1,6 @@
 {
 	"name": "@nest-mcp/core",
-	"version": "2.1.0",
+	"version": "2.2.0",
 	"description": "Framework-neutral runtime primitives for composing MCP clients, servers, and gateways.",
 	"repository": {
 		"type": "git",
