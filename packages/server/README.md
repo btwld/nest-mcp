@@ -232,7 +232,8 @@ const runtime = new McpServerRuntime({
 				list: (_params, ctx) => ({ events: [buildFinished] }),
 				// Occurrences after `cursor`, each with the cursor right after it. A null cursor
 				// means "from now": no events and a fresh cursor. An expired one is not an
-				// error: answer a fresh cursor with `truncated: true`.
+				// error: answer a fresh cursor with `truncated: true`. A `maxAgeMs` lookback moves
+				// the start: an empty read answers the cursor at its cutoff.
 				read: (request, ctx) => builds.read(ctx.principal, request),
 				// Optional: wake open streams when something new may be ready.
 				watch: (request, ctx, wake) => builds.onChange(ctx.principal, wake),
@@ -252,13 +253,17 @@ const runtime = new McpServerRuntime({
 - **Stream** answers over the request's SSE response: `notifications/events/active` first, then
   `notifications/events/event` with each occurrence's cursor, a heartbeat whenever nothing was sent
   for `heartbeatMs`, and `terminated` when a later read is refused. Without `watch` it reads again
-  every `nextPollMs`. Set `stream.maxDurationMs` below your platform's request timeout: the stream
+  every `nextPollMs`. The first `active` carries the requested cursor only when the read started
+  there: after a lookback, an expired cursor or a null one, it carries the start the provider
+  moved to, or `null` when events follow (each carries its own cursor). Set `stream.maxDurationMs` below your platform's request timeout: the stream
   then ends cleanly and the client resumes from its last cursor.
 - **Webhooks**: `events/subscribe` requires a principal, an `https:` URL (`webhooks.allowUrl` to
   narrow or, in tests, widen) and a `whsec_` secret, derives the subscription id from
   `(principal, url, name, canonical arguments)`, and verifies the endpoint with the signed
   challenge unless the registry says the principal already verified that URL. The registry
-  stores the subscription (an upsert by id; keep the secret encrypted). Deliveries are yours to
+  stores the subscription (an upsert by id; keep the secret encrypted) and answers where
+  deliveries start: with `maxAgeMs`, the position the lookback moved to, which later replays
+  read from without the lookback. Deliveries are yours to
   schedule: `sendMcpEventsWebhook` posts one signed occurrence or control envelope (Standard
   Webhooks headers plus `X-MCP-Subscription-Id`, no redirects, 256 KiB cap) and says whether a
   failure is worth retrying with the same `webhookId`. Pass an SSRF-guarded `fetch`, and check

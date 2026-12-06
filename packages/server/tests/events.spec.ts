@@ -16,6 +16,7 @@ import {
 	type McpEventsProvider,
 	type McpEventsSourceOccurrence,
 	type McpEventsWebhookRegistry,
+	type McpEventsWebhookSubscribeRequest,
 } from "../src/events/index.ts";
 
 const META = {
@@ -73,11 +74,11 @@ class Log implements McpEventsProvider {
 	refuse: McpEventsError | undefined;
 	webhooks?: McpEventsWebhookRegistry;
 
-	add(id: string): void {
+	add(id: string, at = new Date(0)): void {
 		this.occurrences.push({
 			eventId: id,
 			name: "build.finished",
-			timestamp: new Date(0).toISOString(),
+			timestamp: at.toISOString(),
 			data: { id },
 			cursor: String(this.occurrences.length + 1),
 		});
@@ -97,7 +98,7 @@ class Log implements McpEventsProvider {
 		};
 	}
 
-	read(request: { name: string; cursor: string | null; maxEvents?: number }) {
+	read(request: { name: string; cursor: string | null; maxAgeMs?: number; maxEvents?: number }) {
 		if (this.refuse !== undefined) throw this.refuse;
 		if (request.name !== "build.finished") throw McpEventsError.notFound("event", "No such event.");
 		const end = String(this.occurrences.length);
@@ -105,11 +106,21 @@ class Log implements McpEventsProvider {
 			return { events: [], cursor: end, truncated: false, hasMore: false };
 		const from = Number(request.cursor);
 		const truncated = !Number.isSafeInteger(from) || from < 0 || from > this.occurrences.length;
-		const start = truncated ? 0 : from;
+		let start = truncated ? 0 : from;
+		// The lookback moves the start past occurrences older than its cutoff.
+		if (request.maxAgeMs !== undefined) {
+			const cutoff = Date.now() - request.maxAgeMs;
+			while (
+				start < this.occurrences.length &&
+				Date.parse(this.occurrences[start]!.timestamp) < cutoff
+			) {
+				start += 1;
+			}
+		}
 		const events = this.occurrences.slice(start, start + (request.maxEvents ?? 100));
 		return {
 			events,
-			cursor: events.at(-1)?.cursor ?? (truncated ? end : request.cursor),
+			cursor: events.at(-1)?.cursor ?? (truncated ? end : String(start)),
 			truncated,
 			hasMore: start + events.length < this.occurrences.length,
 			nextPollMs: 60_000,
@@ -320,6 +331,86 @@ describe("the Events extension", () => {
 		expect(await next()).toMatchObject({ method: "notifications/events/active" });
 		expect(await next()).toMatchObject({ result: {} });
 	});
+
+	it("polls from the lookback's cutoff, not from the older cursor", async () => {
+		const log = new Log();
+		log.add("a");
+		log.add("b");
+		const runtime = serve(log);
+		const skipped = await call(runtime, "events/poll", {
+			name: "build.finished",
+			cursor: "0",
+			maxAgeMs: 60_000,
+		});
+		expect(skipped.result).toMatchObject({ events: [], cursor: "2", truncated: false });
+		log.add("c", new Date());
+		const recent = await call(runtime, "events/poll", {
+			name: "build.finished",
+			cursor: "0",
+			maxAgeMs: 60_000,
+		});
+		expect(recent.result).toMatchObject({ events: [{ eventId: "c" }], cursor: "3" });
+	});
+
+	it("opens a stream at the lookback's cutoff when the lookback skipped every event", async () => {
+		const log = new Log();
+		log.add("a");
+		log.add("b");
+		const runtime = serve(log, { stream: { minHeartbeatMs: 1, pollIntervalMs: 60_000 } });
+		const abort = new AbortController();
+		const next = frames(
+			await runtime.fetch(
+				rpc(
+					"events/stream",
+					{ name: "build.finished", cursor: "0", maxAgeMs: 60_000, heartbeatMs: 100 },
+					abort.signal,
+				),
+			),
+		);
+		const active = await next();
+		expect(active).toMatchObject({
+			method: "notifications/events/active",
+			params: { cursor: "2", truncated: false },
+		});
+		expect(await next()).toMatchObject({
+			method: "notifications/events/heartbeat",
+			params: { cursor: "2" },
+		});
+		// Reconnecting from the first cursor, without the lookback, brings back nothing older.
+		const resumed = await call(runtime, "events/poll", {
+			name: "build.finished",
+			cursor: active.params?.["cursor"],
+		});
+		expect(resumed.result).toMatchObject({ events: [], cursor: "2" });
+		log.add("c", new Date());
+		expect(await next()).toMatchObject({
+			method: "notifications/events/event",
+			params: { eventId: "c", cursor: "3" },
+		});
+		abort.abort();
+		await next.cancel();
+		await vi.waitFor(() => expect(log.wakers.size).toBe(0), { timeout: 3_000 });
+	});
+
+	it("opens a lookback stream without a start cursor when events follow", async () => {
+		const log = new Log();
+		log.add("a");
+		log.add("b", new Date());
+		const runtime = serve(log, { stream: { maxDurationMs: 200 } });
+		const next = frames(
+			await runtime.fetch(
+				rpc("events/stream", { name: "build.finished", cursor: "0", maxAgeMs: 60_000 }),
+			),
+		);
+		expect(await next()).toMatchObject({
+			method: "notifications/events/active",
+			params: { cursor: null, truncated: false },
+		});
+		expect(await next()).toMatchObject({
+			method: "notifications/events/event",
+			params: { eventId: "b", cursor: "2" },
+		});
+	});
 });
 
 describe("webhook subscriptions", () => {
@@ -410,6 +501,35 @@ describe("webhook subscriptions", () => {
 			delivery: { url: "https://hooks.example/in" },
 		});
 		expect(missing.error).toMatchObject({ code: -32_023, data: { kind: "subscription" } });
+	});
+
+	it("hands the lookback to the registry and answers the start it moved to", async () => {
+		const log = new Log();
+		log.add("a");
+		log.add("b");
+		const requests: McpEventsWebhookSubscribeRequest[] = [];
+		log.webhooks = {
+			subscribe(request) {
+				requests.push(request);
+				// The lookback skips every stored event here, so an empty read names the start.
+				const start = log.read({ ...request, maxEvents: 1 });
+				return { refreshBefore: null, cursor: start.cursor, truncated: start.truncated };
+			},
+			unsubscribe: () => false,
+		};
+		const runtime = serve(log, { webhooks: { fetch: echoingEndpoint().fetch } });
+		const subscribed = await call(runtime, "events/subscribe", {
+			name: "build.finished",
+			cursor: "0",
+			maxAgeMs: 60_000,
+			delivery: {
+				mode: "webhook",
+				url: "https://hooks.example/in",
+				secret: createMcpEventsWebhookSecret(),
+			},
+		});
+		expect(requests).toEqual([expect.objectContaining({ cursor: "0", maxAgeMs: 60_000 })]);
+		expect(subscribed.result).toMatchObject({ cursor: "2", truncated: false });
 	});
 
 	it("refuses insecure URLs, bad secrets, failed challenges and anonymous callers", async () => {

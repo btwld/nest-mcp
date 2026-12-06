@@ -343,14 +343,8 @@ async function serveStream(
 		provider.watch === undefined ? undefined : await provider.watch(subject, events, wake);
 	const startedAt = Date.now();
 	try {
-		const startCursor =
-			result.truncated || params.cursor === null
-				? result.events.length === 0
-					? result.cursor
-					: null
-				: params.cursor;
 		await send(McpEventsNotification.Active, {
-			cursor: startCursor,
+			cursor: streamStartCursor(params, result),
 			truncated: result.truncated,
 			heartbeatMs,
 		});
@@ -428,6 +422,24 @@ async function serveStream(
 		stopWatching?.();
 	}
 	return {};
+}
+
+/**
+ * The cursor of a stream's first `active`: where a client resumes if it reconnects before the
+ * first read's events arrive. The requested cursor holds only when the provider read from it as
+ * given. A null cursor, an expired one or a `maxAgeMs` lookback lets the provider move the start,
+ * and only its answer names the moved position: the cursor of an empty read. When events follow,
+ * the position just before the first of them is unknown, so it is `null` and each event carries
+ * its own cursor. Echoing the requested cursor instead would let a client that reconnects with it
+ * receive events older than its lookback.
+ */
+function streamStartCursor(
+	params: McpEventsStreamParams,
+	result: McpEventsReadResult,
+): string | null {
+	const moved = result.truncated || params.cursor === null || params.maxAgeMs !== undefined;
+	if (!moved) return params.cursor;
+	return result.events.length === 0 ? result.cursor : null;
 }
 
 function errorBody(

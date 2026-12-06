@@ -45,7 +45,11 @@ export interface McpEventsReadRequest {
 	readonly arguments: McpEventsJsonObject;
 	/** `null`: start from now (no events, a fresh cursor). */
 	readonly cursor: string | null;
-	/** Replay no further back than this, when `cursor` is not null. */
+	/**
+	 * Replay no further back than this, when `cursor` is not null: occurrences older than
+	 * `now - maxAgeMs` are skipped, and an empty read answers the cursor at that cutoff, not the
+	 * requested one.
+	 */
 	readonly maxAgeMs?: number;
 	/** At most this many occurrences; the provider applies its own default when absent. */
 	readonly maxEvents?: number;
@@ -54,7 +58,11 @@ export interface McpEventsReadRequest {
 /** One read from an event source. */
 export interface McpEventsReadResult {
 	readonly events: readonly McpEventsSourceOccurrence[];
-	/** The position after the last occurrence returned (or the fresh one when none was). */
+	/**
+	 * The position after the last occurrence returned. When none was: the position the read
+	 * started from, which a fresh start, an expired cursor or a `maxAgeMs` lookback may have
+	 * moved past the requested cursor. Clients resume from it.
+	 */
 	readonly cursor: string | null;
 	/** Events were lost between the requested cursor and these (it expired or was unknown). */
 	readonly truncated: boolean;
@@ -87,7 +95,15 @@ export interface McpEventsWebhookSubscribeRequest {
 	readonly url: string;
 	/** `whsec_…`, as the client supplied it. Store it encrypted. */
 	readonly secret: string;
+	/** Where deliveries start, as the client asked: `null` for now. */
 	readonly cursor: string | null;
+	/**
+	 * The client's lookback for `cursor`. It applies once, where deliveries start: store the
+	 * position it moves the start to (the cursor of a provider read with it), and let every later
+	 * replay read from the stored position without it. Replaying from `cursor` without it would
+	 * deliver events older than the lookback; applying it again would skip events that were
+	 * still waiting for delivery.
+	 */
 	readonly maxAgeMs?: number;
 	/** Requested lifetime: absent for the server's default, `null` for no expiry. */
 	readonly ttlMs: number | null | undefined;
@@ -112,7 +128,10 @@ export type McpEventsWebhookErrorReason =
 export interface McpEventsWebhookSubscribeResult {
 	/** ISO 8601, or `null` when the subscription does not expire. */
 	readonly refreshBefore: string | null;
-	/** A watermark safe to persist. */
+	/**
+	 * A watermark safe to persist: the position deliveries start after. When `maxAgeMs` or an
+	 * expired cursor moved the start, the moved position, never the requested cursor.
+	 */
 	readonly cursor: string | null;
 	readonly truncated: boolean;
 	readonly deliveryStatus?: McpEventsDeliveryStatus;
