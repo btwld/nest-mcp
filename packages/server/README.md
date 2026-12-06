@@ -261,9 +261,10 @@ const runtime = new McpServerRuntime({
   narrow or, in tests, widen) and a `whsec_` secret, derives the subscription id from
   `(principal, url, name, canonical arguments)`, and verifies the endpoint with the signed
   challenge unless the registry says the principal already verified that URL. The registry
-  stores the subscription (an upsert by id; keep the secret encrypted) and answers where
-  deliveries start: with `maxAgeMs`, the position the lookback moved to, which later replays
-  read from without the lookback. Deliveries are yours to
+  stores the subscription (an upsert by id; keep the secret encrypted). With `maxAgeMs`, it reads
+  once with the lookback, durably queues the occurrences that read returns as the first
+  deliveries, and keeps and answers the read's cursor (after them, or the cutoff when there were
+  none); later deliveries read from that cursor without the lookback. Deliveries are yours to
   schedule: `sendMcpEventsWebhook` posts one signed occurrence or control envelope (Standard
   Webhooks headers plus `X-MCP-Subscription-Id`, no redirects, 256 KiB cap) and says whether a
   failure is worth retrying with the same `webhookId`. Pass an SSRF-guarded `fetch`, and check

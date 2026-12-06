@@ -413,6 +413,31 @@ describe("the Events extension", () => {
 	});
 });
 
+/** A registry that applies the lookback once, as the subscribe request asks, and delivers. */
+function lookbackRegistry(log: Log) {
+	const requests: McpEventsWebhookSubscribeRequest[] = [];
+	const stored = new Map<string, { cursor: string | null; queue: McpEventsSourceOccurrence[] }>();
+	const webhooks: McpEventsWebhookRegistry = {
+		subscribe(request) {
+			requests.push(request);
+			const first = log.read(request);
+			// The first read's occurrences are queued before its cursor (after them) is kept.
+			stored.set(request.id, { cursor: first.cursor, queue: [...first.events] });
+			return { refreshBefore: null, cursor: first.cursor, truncated: first.truncated };
+		},
+		unsubscribe: (request) => stored.delete(request.id),
+	};
+	/** One delivery round: the queue, then a read from the kept cursor without the lookback. */
+	const deliver = (id: string): string[] => {
+		const subscription = stored.get(id)!;
+		const next = log.read({ name: "build.finished", cursor: subscription.cursor });
+		const delivered = [...subscription.queue, ...next.events].map((event) => event.eventId);
+		stored.set(id, { cursor: next.cursor, queue: [] });
+		return delivered;
+	};
+	return { requests, webhooks, deliver };
+}
+
 describe("webhook subscriptions", () => {
 	function registry() {
 		const stored = new Map<string, Record<string, unknown>>();
@@ -503,20 +528,9 @@ describe("webhook subscriptions", () => {
 		expect(missing.error).toMatchObject({ code: -32_023, data: { kind: "subscription" } });
 	});
 
-	it("hands the lookback to the registry and answers the start it moved to", async () => {
-		const log = new Log();
-		log.add("a");
-		log.add("b");
-		const requests: McpEventsWebhookSubscribeRequest[] = [];
-		log.webhooks = {
-			subscribe(request) {
-				requests.push(request);
-				// The lookback skips every stored event here, so an empty read names the start.
-				const start = log.read({ ...request, maxEvents: 1 });
-				return { refreshBefore: null, cursor: start.cursor, truncated: start.truncated };
-			},
-			unsubscribe: () => false,
-		};
+	async function subscribeWithLookback(log: Log) {
+		const lookback = lookbackRegistry(log);
+		log.webhooks = lookback.webhooks;
 		const runtime = serve(log, { webhooks: { fetch: echoingEndpoint().fetch } });
 		const subscribed = await call(runtime, "events/subscribe", {
 			name: "build.finished",
@@ -528,8 +542,31 @@ describe("webhook subscriptions", () => {
 				secret: createMcpEventsWebhookSecret(),
 			},
 		});
+		return { ...lookback, subscribed, id: String(subscribed.result?.["id"]) };
+	}
+
+	it("hands the lookback to the registry and answers the cutoff after an empty first read", async () => {
+		const log = new Log();
+		log.add("a");
+		log.add("b");
+		const { requests, subscribed, deliver, id } = await subscribeWithLookback(log);
 		expect(requests).toEqual([expect.objectContaining({ cursor: "0", maxAgeMs: 60_000 })]);
 		expect(subscribed.result).toMatchObject({ cursor: "2", truncated: false });
+		log.add("c", new Date());
+		expect(deliver(id)).toEqual(["c"]);
+	});
+
+	it("delivers a lookback's first events once, and nothing older, when the first read returns some", async () => {
+		const log = new Log();
+		log.add("a");
+		log.add("b", new Date());
+		log.add("c", new Date());
+		const { subscribed, deliver, id } = await subscribeWithLookback(log);
+		// The watermark is after the queued first batch: subscribing again from it repeats nothing.
+		expect(subscribed.result).toMatchObject({ cursor: "3", truncated: false });
+		log.add("d", new Date());
+		expect(deliver(id)).toEqual(["b", "c", "d"]);
+		expect(deliver(id)).toEqual([]);
 	});
 
 	it("refuses insecure URLs, bad secrets, failed challenges and anonymous callers", async () => {
