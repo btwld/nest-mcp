@@ -1,7 +1,13 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
-	entry: ["src/index.ts", "src/auth/index.ts", "src/security/index.ts", "src/testing/index.ts"],
+	entry: [
+		"src/index.ts",
+		"src/auth/index.ts",
+		"src/events/index.ts",
+		"src/security/index.ts",
+		"src/testing/index.ts",
+	],
 	format: ["esm"],
 	platform: "node",
 	target: "node22",

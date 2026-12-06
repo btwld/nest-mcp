@@ -210,3 +210,60 @@ The resolver runs only after the resource-server verifier has produced `AuthInfo
 only non-empty `subject` and `tenantId` strings from it; the bearer token and arbitrary
 provider-specific `extra` fields are never copied to operation context. The verified OAuth
 resource URL is projected as its canonical string rather than as a mutable `URL` object.
+
+## Events extension
+
+`@nest-mcp/server/events` serves the MCP Events extension (`io.modelcontextprotocol/events`,
+protocol revision 2026-07-28): `events/list`, `events/poll`, `events/stream` and, with a webhook
+registry, `events/subscribe` and `events/unsubscribe`. The extension handles the protocol;
+your provider says which events exist, who may read them, and where occurrences come from.
+
+```ts
+import { McpServerRuntime } from "@nest-mcp/server";
+import { createMcpEventsFeature, McpEventsError } from "@nest-mcp/server/events";
+import { createSsrfGuardedFetch } from "@nest-mcp/auth";
+
+const runtime = new McpServerRuntime({
+	name: "builds",
+	serverInfo: { name: "builds", version: "1.0.0" },
+	features: [
+		createMcpEventsFeature({
+			provider: {
+				list: (_params, ctx) => ({ events: [buildFinished] }),
+				// Occurrences after `cursor`, each with the cursor right after it. A null cursor
+				// means "from now": no events and a fresh cursor. An expired one is not an
+				// error: answer a fresh cursor with `truncated: true`.
+				read: (request, ctx) => builds.read(ctx.principal, request),
+				// Optional: wake open streams when something new may be ready.
+				watch: (request, ctx, wake) => builds.onChange(ctx.principal, wake),
+				webhooks: subscriptionStore, // optional: enables events/subscribe
+			},
+			webhooks: { fetch: createSsrfGuardedFetch() },
+		}),
+	],
+});
+```
+
+- **Authorization** is the provider's: every method gets the request context and the principal
+  (the serving unit's verified subject unless `principal` says otherwise) and throws
+  `McpEventsError.forbidden(…)`, `.notFound("event", …)` or `.invalidParams(…)` to refuse.
+- **Poll** strips per-occurrence cursors from the result and never advertises a `nextPollMs`
+  below `minPollIntervalMs` (1 s).
+- **Stream** answers over the request's SSE response: `notifications/events/active` first, then
+  `notifications/events/event` with each occurrence's cursor, a heartbeat whenever nothing was sent
+  for `heartbeatMs`, and `terminated` when a later read is refused. Without `watch` it reads again
+  every `nextPollMs`. Set `stream.maxDurationMs` below your platform's request timeout: the stream
+  then ends cleanly and the client resumes from its last cursor.
+- **Webhooks**: `events/subscribe` requires a principal, an `https:` URL (`webhooks.allowUrl` to
+  narrow or, in tests, widen) and a `whsec_` secret, derives the subscription id from
+  `(principal, url, name, canonical arguments)`, and verifies the endpoint with the signed
+  challenge unless the registry says the principal already verified that URL. The registry
+  stores the subscription (an upsert by id; keep the secret encrypted). Deliveries are yours to
+  schedule: `sendMcpEventsWebhook` posts one signed occurrence or control envelope (Standard
+  Webhooks headers plus `X-MCP-Subscription-Id`, no redirects, 256 KiB cap) and says whether a
+  failure is worth retrying with the same `webhookId`. Pass an SSRF-guarded `fetch`, and check
+  authorization again before each delivery.
+- `verifyMcpEventsWebhook` checks a delivery on the receiving side.
+
+In Nest, attach it from a server contributor (`attachMcpEvents(server, context, options)`), so the
+provider can be an injectable service.

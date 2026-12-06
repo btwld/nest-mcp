@@ -45,6 +45,11 @@
 			"import": "./dist/auth/index.mjs",
 			"default": "./dist/auth/index.mjs"
 		},
+		"./events": {
+			"types": "./dist/events/index.d.mts",
+			"import": "./dist/events/index.mjs",
+			"default": "./dist/events/index.mjs"
+		},
 		"./security": {
 			"types": "./dist/security/index.d.mts",
 			"import": "./dist/security/index.mjs",
