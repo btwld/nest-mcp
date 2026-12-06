@@ -1,6 +1,6 @@
 {
 	"name": "@nest-mcp/apps",
-	"version": "2.2.0",
+	"version": "2.3.0",
 	"description": "Stable MCP Apps server metadata, validation, fragments, and direct-server feature composition for MCP SDK v2.",
 	"type": "module",
 	"sideEffects": false,

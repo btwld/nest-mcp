@@ -1,6 +1,6 @@
 {
 	"name": "@nest-mcp/manager",
-	"version": "2.2.0",
+	"version": "2.3.0",
 	"description": "Framework-neutral bounded lifecycle manager for dynamic MCP client runtime generations.",
 	"type": "module",
 	"sideEffects": false,
