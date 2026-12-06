@@ -1,6 +1,6 @@
 {
 	"name": "@nest-mcp/conformance",
-	"version": "2.3.0",
+	"version": "2.3.1",
 	"description": "Bounded runtime integrity and safety probes for third-party MCP servers, with canonicalization, bounded capture, and catalog fingerprinting for drift detection.",
 	"type": "module",
 	"sideEffects": false,

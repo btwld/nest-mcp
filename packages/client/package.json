@@ -1,6 +1,6 @@
 {
 	"name": "@nest-mcp/client",
-	"version": "2.3.0",
+	"version": "2.3.1",
 	"description": "Multi-server MCP v2 client runtime with transport, middleware, lifecycle, and discovery support.",
 	"license": "BSD-3-Clause",
 	"repository": {
