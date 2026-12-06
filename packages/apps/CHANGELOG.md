@@ -1,5 +1,12 @@
 # @nest-mcp/apps
 
+## 2.3.1
+
+### Patch Changes
+
+- Updated dependencies [a8790b6]
+  - @nest-mcp/server@2.3.1
+
 ## 2.3.0
 
 ### Patch Changes

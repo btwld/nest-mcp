@@ -1,5 +1,12 @@
 # @nest-mcp/client
 
+## 2.3.1
+
+### Patch Changes
+
+- @nest-mcp/conformance@2.3.1
+  - @nest-mcp/core@2.3.1
+
 ## 2.3.0
 
 ### Patch Changes
