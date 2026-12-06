@@ -268,7 +268,13 @@ export async function verifyMcpEventsWebhookEndpoint(options: {
 		await response.body?.cancel().catch(() => undefined);
 		return { ok: false, reason: "challenge_failed" };
 	}
-	const text = await boundedText(response, MAX_CHALLENGE_RESPONSE_BYTES);
+	let text: string | undefined;
+	try {
+		text = await boundedText(response, MAX_CHALLENGE_RESPONSE_BYTES);
+	} catch (error) {
+		// The headers arrived, the body did not: a reset or the timeout while reading it.
+		return { ok: false, reason: networkReason(error, timeout) };
+	}
 	let echoed: unknown;
 	try {
 		echoed =

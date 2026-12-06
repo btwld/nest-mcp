@@ -134,7 +134,7 @@ function serve(log: Log, options: Partial<McpEventsOptions> = {}) {
 function frames(response: Response) {
 	const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
 	let buffer = "";
-	return async function next(): Promise<{
+	const next = async function next(): Promise<{
 		method?: string;
 		params?: Record<string, unknown>;
 		result?: unknown;
@@ -157,6 +157,7 @@ function frames(response: Response) {
 			buffer += value;
 		}
 	};
+	return Object.assign(next, { cancel: () => reader.cancel().catch(() => undefined) });
 }
 
 describe("the Events extension", () => {
@@ -258,8 +259,32 @@ describe("the Events extension", () => {
 			params: { eventId: "b", cursor: "2" },
 		});
 		expect(log.wakers.size).toBe(1);
+		// A client going away aborts its request and drops the response; either ends the stream.
 		abort.abort();
-		await vi.waitFor(() => expect(log.wakers.size).toBe(0));
+		await next.cancel();
+		await vi.waitFor(() => expect(log.wakers.size).toBe(0), { timeout: 3_000 });
+	});
+
+	it("keeps an occurrence's own _meta in stream notifications, beside the subscription id", async () => {
+		const log = new Log();
+		log.add("a");
+		const original = log.occurrences[0]!;
+		log.occurrences[0] = {
+			...original,
+			_meta: { "example/trace": "t-1", "io.modelcontextprotocol/subscriptionId": "forged" },
+		};
+		const runtime = serve(log, { stream: { maxDurationMs: 200 } });
+		const next = frames(
+			await runtime.fetch(rpc("events/stream", { name: "build.finished", cursor: "0" })),
+		);
+		expect(await next()).toMatchObject({ method: "notifications/events/active" });
+		expect(await next()).toMatchObject({
+			method: "notifications/events/event",
+			params: {
+				eventId: "a",
+				_meta: { "example/trace": "t-1", "io.modelcontextprotocol/subscriptionId": 7 },
+			},
+		});
 	});
 
 	it("refuses a stream with a JSON-RPC error, and terminates one refused later", async () => {
@@ -413,6 +438,32 @@ describe("webhook subscriptions", () => {
 			delivery: { mode: "webhook", url: "https://hooks.example/in", secret },
 		});
 		expect(refused.error?.code).toBe(-32_024);
+	});
+
+	it("reports an endpoint whose answer breaks off as failing verification", async () => {
+		const log = new Log();
+		log.webhooks = registry().webhooks;
+		const broken = echoingEndpoint(
+			() =>
+				new Response(
+					new ReadableStream({
+						start(controller) {
+							controller.error(new Error("socket hang up"));
+						},
+					}),
+					{ status: 200 },
+				),
+		);
+		const runtime = serve(log, { webhooks: { fetch: broken.fetch } });
+		const answer = await call(runtime, "events/subscribe", {
+			name: "build.finished",
+			delivery: {
+				mode: "webhook",
+				url: "https://hooks.example/in",
+				secret: createMcpEventsWebhookSecret(),
+			},
+		});
+		expect(answer.error).toMatchObject({ code: -32_027, data: { reason: "connection_refused" } });
 	});
 
 	it("needs a fetch to verify endpoints", () => {

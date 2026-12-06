@@ -316,10 +316,21 @@ async function serveStream(
 	let result: McpEventsReadResult = await read(params.cursor, params.maxAgeMs);
 
 	let lastSent = Date.now();
+	// The client went away: the request was aborted, or a notification could not be written.
+	let closed = false;
+	const stopped = () => closed || signal.aborted;
 	const send = async (method: string, payload: Record<string, unknown>) => {
-		if (signal.aborted) return;
-		await request.mcpReq.notify({ method, params: { ...payload, _meta: meta } });
-		lastSent = Date.now();
+		if (stopped()) return;
+		// The provider's `_meta` is kept; the subscription id is the server's and wins.
+		const own = payload["_meta"];
+		const merged =
+			typeof own === "object" && own !== null && !Array.isArray(own) ? { ...own, ...meta } : meta;
+		try {
+			await request.mcpReq.notify({ method, params: { ...payload, _meta: merged } });
+			lastSent = Date.now();
+		} catch {
+			closed = true;
+		}
 	};
 
 	let wakeUp: (() => void) | undefined;
@@ -350,7 +361,7 @@ async function serveStream(
 				cursor = occurrence.cursor;
 			}
 			cursor = result.cursor ?? cursor;
-			if (signal.aborted) break;
+			if (stopped()) break;
 			if (!result.hasMore) {
 				const pollMs = Math.max(
 					options.minPollIntervalMs ?? DEFAULT_MIN_POLL_MS,
@@ -358,7 +369,7 @@ async function serveStream(
 				);
 				const readAt = Date.now() + pollMs;
 				for (;;) {
-					if (signal.aborted || woken || Date.now() >= readAt) break;
+					if (stopped() || woken || Date.now() >= readAt) break;
 					if (
 						settings.maxDurationMs !== undefined &&
 						Date.now() - startedAt >= settings.maxDurationMs
@@ -376,7 +387,7 @@ async function serveStream(
 						wakeUp = resolve;
 					});
 					wakeUp = undefined;
-					if (!signal.aborted && !woken && Date.now() >= lastSent + heartbeatMs) {
+					if (!stopped() && !woken && Date.now() >= lastSent + heartbeatMs) {
 						await send(McpEventsNotification.Heartbeat, { cursor });
 					}
 				}
