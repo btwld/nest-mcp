@@ -1,0 +1,183 @@
+import type { ServerContext } from "@modelcontextprotocol/server";
+import type { MaybePromise, McpServerBuildContext } from "../mcp-server.types.ts";
+import type { MCP_EVENTS_DELIVERY_MODES } from "./constants.ts";
+
+/** A JSON object value. */
+export type McpEventsJsonObject = { readonly [key: string]: unknown };
+
+/** How an event can reach a client. */
+export type McpEventDeliveryMode = (typeof MCP_EVENTS_DELIVERY_MODES)[number];
+
+/** One entry of `events/list`: an event a client may poll, stream or subscribe to. */
+export interface McpEventDescriptor {
+	readonly name: string;
+	readonly title?: string;
+	readonly description?: string;
+	/** Non-empty. Modes the server cannot serve (webhook without a registry) are removed. */
+	readonly delivery: readonly McpEventDeliveryMode[];
+	/** JSON Schema of the subscription `arguments`. */
+	readonly inputSchema: McpEventsJsonObject;
+	/** JSON Schema of each occurrence's `data`. */
+	readonly payloadSchema?: McpEventsJsonObject;
+	readonly _meta?: McpEventsJsonObject;
+}
+
+/** One occurrence of an event, as delivered to clients. */
+export interface McpEventOccurrence {
+	/** Stable upstream identifier; clients deduplicate on it. */
+	readonly eventId: string;
+	readonly name: string;
+	/** ISO 8601. */
+	readonly timestamp: string;
+	readonly data: McpEventsJsonObject;
+	readonly _meta?: McpEventsJsonObject;
+}
+
+/** An occurrence with the position right after it, as an event source reads it. */
+export interface McpEventsSourceOccurrence extends McpEventOccurrence {
+	/** Opaque position after this occurrence; resuming from it continues with the next one. */
+	readonly cursor: string;
+}
+
+/** What a client asked to read: one event with its arguments, from a position. */
+export interface McpEventsReadRequest {
+	readonly name: string;
+	readonly arguments: McpEventsJsonObject;
+	/** `null`: start from now (no events, a fresh cursor). */
+	readonly cursor: string | null;
+	/** Replay no further back than this, when `cursor` is not null. */
+	readonly maxAgeMs?: number;
+	/** At most this many occurrences; the provider applies its own default when absent. */
+	readonly maxEvents?: number;
+}
+
+/** One read from an event source. */
+export interface McpEventsReadResult {
+	readonly events: readonly McpEventsSourceOccurrence[];
+	/** The position after the last occurrence returned (or the fresh one when none was). */
+	readonly cursor: string | null;
+	/** Events were lost between the requested cursor and these (it expired or was unknown). */
+	readonly truncated: boolean;
+	/** More events are ready now: read again immediately. */
+	readonly hasMore: boolean;
+	/** When to read again, absent new information. */
+	readonly nextPollMs?: number;
+}
+
+/** The request context of an Events handler: the SDK's, with the serving unit's verified principal. */
+export interface McpEventsRequestContext {
+	readonly request: ServerContext;
+	readonly build: McpServerBuildContext;
+	/**
+	 * Who is asking, from `principal` (the option), else the build's verified principal subject.
+	 * Webhook subscriptions require one.
+	 */
+	readonly principal: string | undefined;
+}
+
+/** A webhook subscription as the extension derived it, for a registry to store. */
+export interface McpEventsWebhookSubscribeRequest {
+	/** `sub_…`, derived from the principal, URL, event name and canonical arguments. */
+	readonly id: string;
+	readonly principal: string;
+	readonly name: string;
+	readonly arguments: McpEventsJsonObject;
+	/** The canonical JSON of `arguments`, as the id was derived from it. */
+	readonly canonicalArguments: string;
+	readonly url: string;
+	/** `whsec_…`, as the client supplied it. Store it encrypted. */
+	readonly secret: string;
+	readonly cursor: string | null;
+	readonly maxAgeMs?: number;
+	/** Requested lifetime: absent for the server's default, `null` for no expiry. */
+	readonly ttlMs: number | null | undefined;
+	/** When the endpoint passed verification in this call, or `undefined` when it was already verified. */
+	readonly verifiedAt?: Date;
+}
+
+/** Health of a webhook subscription's deliveries. */
+export interface McpEventsDeliveryStatus {
+	readonly active: boolean;
+	readonly lastDeliveryAt?: string | null;
+	readonly lastError?: McpEventsWebhookErrorReason | null;
+	readonly failedSince?: string | null;
+	readonly throttled?: boolean;
+	readonly retryAfterMs?: number;
+}
+
+/** Why a webhook delivery or verification failed. */
+export type McpEventsWebhookErrorReason =
+	"connection_refused" | "timeout" | "tls_error" | "http_4xx" | "http_5xx" | "challenge_failed";
+
+export interface McpEventsWebhookSubscribeResult {
+	/** ISO 8601, or `null` when the subscription does not expire. */
+	readonly refreshBefore: string | null;
+	/** A watermark safe to persist. */
+	readonly cursor: string | null;
+	readonly truncated: boolean;
+	readonly deliveryStatus?: McpEventsDeliveryStatus;
+}
+
+export interface McpEventsWebhookUnsubscribeRequest {
+	readonly id: string;
+	readonly principal: string;
+	readonly name: string;
+	readonly arguments: McpEventsJsonObject;
+	readonly url: string;
+}
+
+/**
+ * Where webhook subscriptions live. The extension validates, derives the id and verifies the
+ * endpoint; the registry stores the subscription (an idempotent upsert keyed by `id`) and its host
+ * delivers occurrences with {@link sendMcpEventsWebhook}.
+ */
+export interface McpEventsWebhookRegistry {
+	/**
+	 * Whether the principal already verified this URL (verification is cached per principal and
+	 * URL). Absent: every subscribe verifies the endpoint.
+	 */
+	isVerified?(
+		input: { readonly principal: string; readonly url: string },
+		context: McpEventsRequestContext,
+	): MaybePromise<boolean>;
+	subscribe(
+		request: McpEventsWebhookSubscribeRequest,
+		context: McpEventsRequestContext,
+	): MaybePromise<McpEventsWebhookSubscribeResult>;
+	/** `false` when no such subscription exists. */
+	unsubscribe(
+		request: McpEventsWebhookUnsubscribeRequest,
+		context: McpEventsRequestContext,
+	): MaybePromise<boolean>;
+}
+
+/**
+ * The application's events. Every method decides authorization for the principal itself and
+ * throws {@link McpEventsError} (`notFound`, `forbidden`, `invalidParams`…) to refuse.
+ */
+export interface McpEventsProvider {
+	/** The events this principal may use. One page; `nextCursor` when there are more. */
+	list(
+		params: { readonly cursor?: string },
+		context: McpEventsRequestContext,
+	): MaybePromise<{ readonly events: readonly McpEventDescriptor[]; readonly nextCursor?: string }>;
+	/**
+	 * Reads occurrences after a cursor. Backs `events/poll`, `events/stream` and webhook cursors.
+	 * An expired or unknown cursor is not an error: answer with a fresh one and `truncated: true`.
+	 */
+	read(
+		request: McpEventsReadRequest,
+		context: McpEventsRequestContext,
+	): MaybePromise<McpEventsReadResult>;
+	/**
+	 * Optional wake-up while an `events/stream` is open: call `wake` when new occurrences may be
+	 * ready, and return how to stop. Without it the stream reads again every `nextPollMs`.
+	 */
+	watch?(
+		request: Pick<McpEventsReadRequest, "name" | "arguments">,
+		context: McpEventsRequestContext,
+		wake: () => void,
+	): MaybePromise<() => void>;
+	/** Webhook subscriptions. Without it, no event offers webhook delivery. */
+	readonly webhooks?: McpEventsWebhookRegistry;
+}

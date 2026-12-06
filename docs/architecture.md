@@ -148,6 +148,11 @@ re-exports the official response readers and signed request-state codec rather t
 abstraction. The 2025 task status value also named `input_required` is unrelated deprecated wire
 vocabulary: it is not the modern result type and has no v2 runtime API.
 
+`@nest-mcp/server/events` adds the MCP Events extension as a feature: the protocol (parameters,
+cursors, stream notifications and heartbeats, webhook subscription ids, endpoint verification,
+Standard Webhooks signing) is the package's; which events exist, authorization, storage and
+delivery scheduling stay with the application's provider.
+
 ### `@nest-mcp/apps`
 
 The optional Apps package implements the stable `2026-01-26` server extension surface against the
