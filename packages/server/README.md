@@ -233,7 +233,8 @@ const runtime = new McpServerRuntime({
 				// Occurrences after `cursor`, each with the cursor right after it. A null cursor
 				// means "from now": no events and a fresh cursor. An expired one is not an
 				// error: answer a fresh cursor with `truncated: true`. A `maxAgeMs` lookback moves
-				// the start: an empty read answers the cursor at its cutoff.
+				// the start: an empty read answers the cursor at its cutoff, and a read with
+				// occurrences answers `startCursor`, the position just before the first of them.
 				read: (request, ctx) => builds.read(ctx.principal, request),
 				// Optional: wake open streams when something new may be ready.
 				watch: (request, ctx, wake) => builds.onChange(ctx.principal, wake),
@@ -253,18 +254,20 @@ const runtime = new McpServerRuntime({
 - **Stream** answers over the request's SSE response: `notifications/events/active` first, then
   `notifications/events/event` with each occurrence's cursor, a heartbeat whenever nothing was sent
   for `heartbeatMs`, and `terminated` when a later read is refused. Without `watch` it reads again
-  every `nextPollMs`. The first `active` carries the requested cursor only when the read started
-  there: after a lookback, an expired cursor or a null one, it carries the start the provider
-  moved to, or `null` when events follow (each carries its own cursor). Set `stream.maxDurationMs` below your platform's request timeout: the stream
+  every `nextPollMs`. Each `active` carries the cursor to resume from if the stream drops before
+  the events that follow it arrive: the provider's `startCursor` when events follow (else the
+  requested cursor), or, after an empty read that a lookback, an expired cursor or a null one
+  moved, the provider's cursor. Set `stream.maxDurationMs` below your platform's request timeout: the stream
   then ends cleanly and the client resumes from its last cursor.
 - **Webhooks**: `events/subscribe` requires a principal, an `https:` URL (`webhooks.allowUrl` to
   narrow or, in tests, widen) and a `whsec_` secret, derives the subscription id from
   `(principal, url, name, canonical arguments)`, and verifies the endpoint with the signed
   challenge unless the registry says the principal already verified that URL. The registry
-  stores the subscription (an upsert by id; keep the secret encrypted). With `maxAgeMs`, it reads
-  once with the lookback, durably queues the occurrences that read returns as the first
-  deliveries, and keeps and answers the read's cursor (after them, or the cutoff when there were
-  none); later deliveries read from that cursor without the lookback. Deliveries are yours to
+  stores the subscription (an upsert by id; keep the secret encrypted). A new subscription with
+  `maxAgeMs` reads once with the lookback, durably queues the occurrences that read returns as
+  the first deliveries, and keeps and answers the read's cursor (after them, or the cutoff when
+  there were none); later deliveries read from that cursor without the lookback. A subscribe for
+  a stored id refreshes it and keeps its position. Deliveries are yours to
   schedule: `sendMcpEventsWebhook` posts one signed occurrence or control envelope (Standard
   Webhooks headers plus `X-MCP-Subscription-Id`, no redirects, 256 KiB cap) and says whether a
   failure is worth retrying with the same `webhookId`. Pass an SSRF-guarded `fetch`, and check

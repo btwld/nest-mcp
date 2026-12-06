@@ -344,7 +344,7 @@ async function serveStream(
 	const startedAt = Date.now();
 	try {
 		await send(McpEventsNotification.Active, {
-			cursor: streamStartCursor(params, result),
+			cursor: resumeCursor(params.cursor, params.maxAgeMs !== undefined, result),
 			truncated: result.truncated,
 			heartbeatMs,
 		});
@@ -411,8 +411,9 @@ async function serveStream(
 				continue;
 			}
 			if (result.truncated) {
+				// `cursor` is still the position this read started from.
 				await send(McpEventsNotification.Active, {
-					cursor: result.events.length === 0 ? result.cursor : null,
+					cursor: resumeCursor(cursor, false, result),
 					truncated: true,
 					heartbeatMs,
 				});
@@ -425,21 +426,23 @@ async function serveStream(
 }
 
 /**
- * The cursor of a stream's first `active`: where a client resumes if it reconnects before the
- * first read's events arrive. The requested cursor holds only when the provider read from it as
- * given. A null cursor, an expired one or a `maxAgeMs` lookback lets the provider move the start,
- * and only its answer names the moved position: the cursor of an empty read. When events follow,
- * the position just before the first of them is unknown, so it is `null` and each event carries
- * its own cursor. Echoing the requested cursor instead would let a client that reconnects with it
- * receive events older than its lookback.
+ * The cursor an `active` advertises: where a client resumes if it reconnects before the events
+ * of the read that follows arrive, so that it neither loses nor repeats any of them.
+ *
+ * - With events to follow, the position just before the first of them: the provider's
+ *   `startCursor`. Without one, the cursor the read was asked for, which reads them again; after
+ *   a lookback that skipped older events, only a client that resumes with the same lookback
+ *   avoids receiving those too, so providers that apply lookbacks should answer `startCursor`.
+ * - With none, the requested cursor when the read started there. A null cursor, an expired one
+ *   or a lookback lets the provider move the start, and its cursor names the moved position.
  */
-function streamStartCursor(
-	params: McpEventsStreamParams,
+function resumeCursor(
+	requested: string | null,
+	lookback: boolean,
 	result: McpEventsReadResult,
 ): string | null {
-	const moved = result.truncated || params.cursor === null || params.maxAgeMs !== undefined;
-	if (!moved) return params.cursor;
-	return result.events.length === 0 ? result.cursor : null;
+	if (result.events.length > 0) return result.startCursor ?? requested;
+	return result.truncated || requested === null || lookback ? result.cursor : requested;
 }
 
 function errorBody(

@@ -73,6 +73,10 @@ class Log implements McpEventsProvider {
 	readonly wakers = new Set<() => void>();
 	refuse: McpEventsError | undefined;
 	webhooks?: McpEventsWebhookRegistry;
+	/** Whether reads answer `startCursor`, the position before their first occurrence. */
+	answersStart = true;
+	/** Cursors below this have expired: reads from them restart here, truncated. */
+	expiredBelow = 0;
 
 	add(id: string, at = new Date(0)): void {
 		this.occurrences.push({
@@ -105,8 +109,9 @@ class Log implements McpEventsProvider {
 		if (request.cursor === null)
 			return { events: [], cursor: end, truncated: false, hasMore: false };
 		const from = Number(request.cursor);
-		const truncated = !Number.isSafeInteger(from) || from < 0 || from > this.occurrences.length;
-		let start = truncated ? 0 : from;
+		const truncated =
+			!Number.isSafeInteger(from) || from < this.expiredBelow || from > this.occurrences.length;
+		let start = truncated ? this.expiredBelow : from;
 		// The lookback moves the start past occurrences older than its cutoff.
 		if (request.maxAgeMs !== undefined) {
 			const cutoff = Date.now() - request.maxAgeMs;
@@ -121,6 +126,7 @@ class Log implements McpEventsProvider {
 		return {
 			events,
 			cursor: events.at(-1)?.cursor ?? (truncated ? end : String(start)),
+			...(this.answersStart ? { startCursor: String(start) } : {}),
 			truncated,
 			hasMore: start + events.length < this.occurrences.length,
 			nextPollMs: 60_000,
@@ -350,6 +356,7 @@ describe("the Events extension", () => {
 			maxAgeMs: 60_000,
 		});
 		expect(recent.result).toMatchObject({ events: [{ eventId: "c" }], cursor: "3" });
+		expect(recent.result).not.toHaveProperty("startCursor");
 	});
 
 	it("opens a stream at the lookback's cutoff when the lookback skipped every event", async () => {
@@ -392,24 +399,135 @@ describe("the Events extension", () => {
 		await vi.waitFor(() => expect(log.wakers.size).toBe(0), { timeout: 3_000 });
 	});
 
-	it("opens a lookback stream without a start cursor when events follow", async () => {
+	/** Opens a stream and collects what it sends until it ends after `maxDurationMs`. */
+	async function streamOnce(log: Log, params: Record<string, unknown>) {
+		const runtime = serve(log, { stream: { maxDurationMs: 100 } });
+		const next = frames(
+			await runtime.fetch(rpc("events/stream", { name: "build.finished", ...params })),
+		);
+		const active = await next();
+		const events: { eventId: string; cursor: string }[] = [];
+		for (let frame = await next(); frame.result === undefined; frame = await next()) {
+			if (frame.method === "notifications/events/event") {
+				events.push({
+					eventId: String(frame.params?.["eventId"]),
+					cursor: String(frame.params?.["cursor"]),
+				});
+			}
+		}
+		return { runtime, active: active.params ?? {}, events };
+	}
+
+	it.each([
+		{
+			case: "a cursor, no lookback, events",
+			ages: ["old", "old"],
+			cursor: "0",
+			sent: ["e0", "e1"],
+		},
+		{ case: "a cursor, no lookback, no events", ages: ["old", "old"], cursor: "2", sent: [] },
+		{
+			case: "a lookback that excludes nothing, events",
+			ages: ["new", "new"],
+			cursor: "0",
+			maxAgeMs: 60_000,
+			sent: ["e0", "e1"],
+		},
+		{
+			case: "a lookback that excludes some, events",
+			ages: ["old", "new"],
+			cursor: "0",
+			maxAgeMs: 60_000,
+			sent: ["e1"],
+		},
+		{
+			case: "a lookback that excludes everything",
+			ages: ["old", "old"],
+			cursor: "0",
+			maxAgeMs: 60_000,
+			sent: [],
+		},
+		{ case: "an expired cursor, events", ages: ["old"], cursor: "99", sent: ["e0"] },
+		{ case: "a null cursor", ages: ["old"], cursor: null, sent: [] },
+	])(
+		"advertises a cursor that resumes without loss or repeats: $case",
+		async ({ ages, cursor, maxAgeMs, sent }) => {
+			const log = new Log();
+			for (const [index, age] of ages.entries()) {
+				log.add(`e${index}`, age === "old" ? new Date(0) : new Date());
+			}
+			const stream = await streamOnce(log, {
+				cursor,
+				...(maxAgeMs === undefined ? {} : { maxAgeMs }),
+			});
+			expect(stream.events.map((event) => event.eventId)).toEqual(sent);
+			// Dropped before the first event: resuming from `active`, without the lookback, reads
+			// exactly the events the stream was about to send.
+			const resumed = await call(stream.runtime, "events/poll", {
+				name: "build.finished",
+				cursor: stream.active["cursor"],
+			});
+			expect(resumed.result?.["events"]).toEqual(
+				sent.map((eventId) => expect.objectContaining({ eventId })),
+			);
+			// Dropped after them: the last cursor received resumes with nothing repeated.
+			const after = await call(stream.runtime, "events/poll", {
+				name: "build.finished",
+				cursor: stream.events.at(-1)?.cursor ?? stream.active["cursor"],
+			});
+			expect(after.result).toMatchObject({ events: [], truncated: false });
+		},
+	);
+
+	it("advertises where a truncated later read restarts, before its events", async () => {
 		const log = new Log();
 		log.add("a");
-		log.add("b", new Date());
-		const runtime = serve(log, { stream: { maxDurationMs: 200 } });
+		const runtime = serve(log, { stream: { minHeartbeatMs: 1, pollIntervalMs: 60_000 } });
+		const abort = new AbortController();
 		const next = frames(
 			await runtime.fetch(
-				rpc("events/stream", { name: "build.finished", cursor: "0", maxAgeMs: 60_000 }),
+				rpc(
+					"events/stream",
+					{ name: "build.finished", cursor: "1", heartbeatMs: 60_000 },
+					abort.signal,
+				),
 			),
 		);
-		expect(await next()).toMatchObject({
+		expect(await next()).toMatchObject({ params: { cursor: "1", truncated: false } });
+		// The stream's position expires while b is added; the source restarts at c.
+		log.expiredBelow = 2;
+		log.add("b");
+		log.add("c");
+		const active = await next();
+		expect(active).toMatchObject({
 			method: "notifications/events/active",
-			params: { cursor: null, truncated: false },
+			params: { cursor: "2", truncated: true },
 		});
-		expect(await next()).toMatchObject({
-			method: "notifications/events/event",
-			params: { eventId: "b", cursor: "2" },
+		expect(await next()).toMatchObject({ params: { eventId: "c", cursor: "3" } });
+		const resumed = await call(runtime, "events/poll", {
+			name: "build.finished",
+			cursor: active.params?.["cursor"],
 		});
+		expect(resumed.result).toMatchObject({ events: [{ eventId: "c" }], truncated: false });
+		abort.abort();
+		await next.cancel();
+	});
+
+	it("advertises the requested cursor before a lookback's events when the provider has no start", async () => {
+		const log = new Log();
+		log.answersStart = false;
+		log.add("a");
+		log.add("b", new Date());
+		const stream = await streamOnce(log, { cursor: "0", maxAgeMs: 60_000 });
+		expect(stream.active).toMatchObject({ cursor: "0", truncated: false });
+		expect(stream.events.map((event) => event.eventId)).toEqual(["b"]);
+		// It reads the batch again; with the same lookback, nothing older comes with it.
+		const resumed = await call(stream.runtime, "events/poll", {
+			name: "build.finished",
+			cursor: "0",
+			maxAgeMs: 60_000,
+		});
+		expect(resumed.result).toMatchObject({ events: [{ eventId: "b" }], cursor: "2" });
 	});
 });
 
@@ -420,6 +538,11 @@ function lookbackRegistry(log: Log) {
 	const webhooks: McpEventsWebhookRegistry = {
 		subscribe(request) {
 			requests.push(request);
+			// A refresh keeps the subscription's position and queue.
+			const current = stored.get(request.id);
+			if (current !== undefined) {
+				return { refreshBefore: null, cursor: current.cursor, truncated: false };
+			}
 			const first = log.read(request);
 			// The first read's occurrences are queued before its cursor (after them) is kept.
 			stored.set(request.id, { cursor: first.cursor, queue: [...first.events] });
@@ -532,17 +655,16 @@ describe("webhook subscriptions", () => {
 		const lookback = lookbackRegistry(log);
 		log.webhooks = lookback.webhooks;
 		const runtime = serve(log, { webhooks: { fetch: echoingEndpoint().fetch } });
-		const subscribed = await call(runtime, "events/subscribe", {
-			name: "build.finished",
-			cursor: "0",
-			maxAgeMs: 60_000,
-			delivery: {
-				mode: "webhook",
-				url: "https://hooks.example/in",
-				secret: createMcpEventsWebhookSecret(),
-			},
-		});
-		return { ...lookback, subscribed, id: String(subscribed.result?.["id"]) };
+		const secret = createMcpEventsWebhookSecret();
+		const subscribe = (cursor: string | null) =>
+			call(runtime, "events/subscribe", {
+				name: "build.finished",
+				cursor,
+				maxAgeMs: 60_000,
+				delivery: { mode: "webhook", url: "https://hooks.example/in", secret },
+			});
+		const subscribed = await subscribe("0");
+		return { ...lookback, subscribe, subscribed, id: String(subscribed.result?.["id"]) };
 	}
 
 	it("hands the lookback to the registry and answers the cutoff after an empty first read", async () => {
@@ -566,6 +688,22 @@ describe("webhook subscriptions", () => {
 		expect(subscribed.result).toMatchObject({ cursor: "3", truncated: false });
 		log.add("d", new Date());
 		expect(deliver(id)).toEqual(["b", "c", "d"]);
+		expect(deliver(id)).toEqual([]);
+	});
+
+	it("keeps a subscription's position and queue when it is refreshed", async () => {
+		const log = new Log();
+		log.add("a");
+		log.add("b", new Date());
+		const { subscribe, subscribed, deliver, id } = await subscribeWithLookback(log);
+		expect(subscribed.result).toMatchObject({ cursor: "2" });
+		// Refreshed with the original cursor and lookback before the first delivery: the queued
+		// event is neither dropped nor queued twice.
+		expect((await subscribe("0")).result).toMatchObject({ id, cursor: "2" });
+		log.add("c", new Date());
+		expect(deliver(id)).toEqual(["b", "c"]);
+		// Refreshed with its watermark after deliveries: nothing is delivered again.
+		expect((await subscribe("2")).result).toMatchObject({ id, cursor: "3" });
 		expect(deliver(id)).toEqual([]);
 	});
 

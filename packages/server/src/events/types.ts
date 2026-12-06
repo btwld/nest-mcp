@@ -64,6 +64,16 @@ export interface McpEventsReadResult {
 	 * moved past the requested cursor. Clients resume from it.
 	 */
 	readonly cursor: string | null;
+	/**
+	 * The position this read started from, just before its first occurrence: reading from it
+	 * returns the same occurrences without needing the lookback. Answer it whenever a `maxAgeMs`
+	 * lookback or an expired cursor may have moved the start past the requested cursor.
+	 * `events/stream` advertises it before the occurrences it sends, so a client that reconnects
+	 * before they arrive neither loses them nor receives events older than its lookback. Absent,
+	 * the stream advertises the requested cursor, which reads them again but, after a lookback,
+	 * only stays within it when the client resumes with the same lookback.
+	 */
+	readonly startCursor?: string | null;
 	/** Events were lost between the requested cursor and these (it expired or was unknown). */
 	readonly truncated: boolean;
 	/** More events are ready now: read again immediately. */
@@ -95,17 +105,24 @@ export interface McpEventsWebhookSubscribeRequest {
 	readonly url: string;
 	/** `whsec_…`, as the client supplied it. Store it encrypted. */
 	readonly secret: string;
-	/** Where deliveries start, as the client asked: `null` for now. */
+	/**
+	 * Where deliveries start, as the client asked: `null` for now. It and `maxAgeMs` start a new
+	 * subscription only. A subscribe for an id that is still stored refreshes it: keep its
+	 * delivery position and anything queued, and answer its current watermark, so that a refresh
+	 * neither repeats deliveries nor skips pending ones.
+	 */
 	readonly cursor: string | null;
 	/**
 	 * The client's lookback for `cursor`. It applies once, to the subscription's first read:
 	 * read from `cursor` with it when subscribing. The occurrences that read returns are the
 	 * subscription's first deliveries: queue them durably, then persist the read's cursor, which
-	 * is the position after them (or, after an empty read, the lookback's cutoff). Later
-	 * deliveries read from the persisted position without the lookback. Persisting the read's
-	 * cursor without queuing its occurrences would lose them; replaying from `cursor` without the
-	 * lookback would deliver events older than it; applying it again would skip events that were
-	 * still waiting for delivery.
+	 * is the position after them (or, after an empty read, the lookback's cutoff). A provider
+	 * that answers `startCursor` allows the alternative of persisting that instead (the read's
+	 * cursor when it returned nothing) and delivering from it, without a queue. Later deliveries
+	 * read from the persisted position without the lookback. Persisting the read's cursor
+	 * without queuing its occurrences would lose them; replaying from `cursor` without the
+	 * lookback would deliver events older than it; applying it again would skip events that
+	 * were still waiting for delivery.
 	 */
 	readonly maxAgeMs?: number;
 	/** Requested lifetime: absent for the server's default, `null` for no expiry. */
@@ -133,8 +150,8 @@ export interface McpEventsWebhookSubscribeResult {
 	readonly refreshBefore: string | null;
 	/**
 	 * A watermark safe to persist: the position after every occurrence the subscription has
-	 * delivered or durably queued. When `maxAgeMs` or an expired cursor moved the start, the
-	 * first read's cursor once its occurrences are queued, never the requested cursor.
+	 * delivered or durably queued, which the persisted delivery position is. When `maxAgeMs` or
+	 * an expired cursor moved the start, a position past the cutoff, never the requested cursor.
 	 */
 	readonly cursor: string | null;
 	readonly truncated: boolean;
