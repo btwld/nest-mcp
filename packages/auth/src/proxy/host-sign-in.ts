@@ -71,6 +71,22 @@ export interface McpHostSignInCompletion {
 	readonly signedInAt?: number;
 }
 
+/**
+ * A live host sign-in transaction, as `describeHostSignIn` shows it to the host's
+ * sign-in page: which client is asking, whether it is first-party (no consent
+ * screen was shown, so the page must ask the user itself), and what for.
+ */
+export interface McpHostSignInTransaction {
+	readonly clientId: string;
+	readonly clientName: string;
+	/** A first-party client: the proxy showed no consent screen. */
+	readonly firstParty: boolean;
+	readonly scope: readonly string[];
+	readonly resource: string;
+	/** Seconds until the transaction expires. */
+	readonly expiresIn: number;
+}
+
 export type McpHostSignInFailure =
 	/** The proxy is configured with an upstream IdP, not host sign-in. */
 	| "NOT_HOST_SIGN_IN"

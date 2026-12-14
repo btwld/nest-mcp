@@ -12,6 +12,8 @@ export interface McpAuthorizationServerMetadataInput {
 	readonly registrationSupported?: boolean;
 	/** True when the proxy exposes an RFC 7009 token revocation endpoint (`/oauth/revoke`). */
 	readonly revocationSupported?: boolean;
+	/** True when the proxy serves the device authorization grant (RFC 8628). */
+	readonly deviceAuthorizationSupported?: boolean;
 }
 
 /**
@@ -35,7 +37,13 @@ export function buildMcpAuthorizationServerMetadata(
 			"authorization_code",
 			"refresh_token",
 			"urn:ietf:params:oauth:grant-type:token-exchange",
+			...(input.deviceAuthorizationSupported === true
+				? ["urn:ietf:params:oauth:grant-type:device_code"]
+				: []),
 		],
+		...(input.deviceAuthorizationSupported === true
+			? { device_authorization_endpoint: endpoint("/oauth/device_authorization") }
+			: {}),
 		code_challenge_methods_supported: ["S256"],
 		token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
 		authorization_response_iss_parameter_supported: true,

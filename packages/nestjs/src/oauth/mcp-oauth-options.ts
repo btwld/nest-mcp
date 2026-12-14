@@ -105,6 +105,16 @@ function resolveProxy(
 		proxyOptions.hostSignIn === undefined
 			? undefined
 			: requireMethodProvider(providers, proxyOptions.hostSignIn, "getHostSignIn").getHostSignIn();
+	const deviceAuthorization =
+		proxyOptions.deviceAuthorization === undefined
+			? undefined
+			: requireMethodProvider(providers, proxyOptions.deviceAuthorization, "poll");
+	if (deviceAuthorization !== undefined && hostSignIn === undefined) {
+		throw new McpModuleError(
+			"INVALID_OPTIONS",
+			`MCP server "${serverName}" oauth.proxy.deviceAuthorization requires hostSignIn.`,
+		);
+	}
 	const stateStore = requireMethodProvider(providers, proxyOptions.stateStore, "take");
 	const tokenStore =
 		proxyOptions.tokenStore === undefined
@@ -161,6 +171,7 @@ function resolveProxy(
 		secrets: new McpOAuthSecretKeyring(masterSecret),
 		...(upstream === undefined ? {} : { upstream }),
 		...(hostSignIn === undefined ? {} : { hostSignIn }),
+		...(deviceAuthorization === undefined ? {} : { deviceAuthorization }),
 		stateStore,
 		...(proxyOptions.basePath === undefined ? {} : { basePath: proxyOptions.basePath }),
 		...(proxyOptions.scopesSupported === undefined

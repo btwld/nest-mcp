@@ -2,6 +2,7 @@ import type { AuthInfo, OAuthMetadata, OAuthTokenVerifier } from "@modelcontextp
 import type { MaybePromise } from "@nest-mcp/core";
 import type {
 	McpConsentRenderer,
+	McpDeviceAuthorizationProvider,
 	McpFetchLike,
 	McpHostSignInOptions,
 	McpOAuthClientResolver,
@@ -70,6 +71,13 @@ export interface McpOAuthHostSignInProvider {
 	getHostSignIn(): McpHostSignInOptions;
 }
 
+/**
+ * The host's side of the device authorization grant (RFC 8628): it issues the
+ * codes, shows the verification page and answers polls (see
+ * `McpDeviceAuthorizationProvider`). Requires `hostSignIn`.
+ */
+export interface McpOAuthDeviceAuthorizationProvider extends McpDeviceAuthorizationProvider {}
+
 /** Supplies the consent screen. */
 export interface McpOAuthConsentProvider {
 	render: McpConsentRenderer;
@@ -106,6 +114,11 @@ export interface McpNestOAuthProxyOptions {
 	readonly upstream?: McpProviderToken<McpOAuthUpstreamProvider>;
 	/** Host-managed sign-in on the host's own page, for hosts without a redirectable IdP. */
 	readonly hostSignIn?: McpProviderToken<McpOAuthHostSignInProvider>;
+	/**
+	 * The device authorization grant (RFC 8628) for registered clients marked
+	 * `deviceAuthorization`. Requires `hostSignIn`.
+	 */
+	readonly deviceAuthorization?: McpProviderToken<McpOAuthDeviceAuthorizationProvider>;
 	/** Token/state storage. `McpOAuthStore` is itself the provider (structural). */
 	readonly stateStore: McpProviderToken<McpOAuthStore>;
 	readonly tokenStore?: McpProviderToken<McpOAuthStore>;

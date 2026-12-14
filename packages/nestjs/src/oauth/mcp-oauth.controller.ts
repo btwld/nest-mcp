@@ -85,6 +85,19 @@ export abstract class McpOAuthController {
 		await writeWebResponse(await this.#proxy().token(webRequest, form), response);
 	}
 
+	/**
+	 * RFC 8628 device authorization; advertised as `device_authorization_endpoint`
+	 * when the proxy configures `deviceAuthorization` (404 otherwise).
+	 */
+	@Post("oauth/device_authorization")
+	async deviceAuthorization(
+		@Req() request: unknown,
+		@Res({ passthrough: true }) response: unknown,
+	): Promise<void> {
+		const { webRequest, form } = await this.#readForm(request);
+		await writeWebResponse(await this.#proxy().deviceAuthorization(webRequest, form), response);
+	}
+
 	/** RFC 7009 token revocation; advertised as `revocation_endpoint`. */
 	@Post("oauth/revoke")
 	async revoke(

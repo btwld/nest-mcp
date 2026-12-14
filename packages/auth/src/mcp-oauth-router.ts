@@ -70,6 +70,13 @@ export function createMcpOAuthRouter(options: McpOAuthRouterOptions): McpOAuthRo
 			if (method !== "POST") return methodNotAllowed();
 			return proxy.token(request, await readForm(request, dispatch?.parsedBody, maxBodyBytes));
 		}
+		if (path === route("/oauth/device_authorization")) {
+			if (method !== "POST") return methodNotAllowed();
+			return proxy.deviceAuthorization(
+				request,
+				await readForm(request, dispatch?.parsedBody, maxBodyBytes),
+			);
+		}
 		if (path === route("/oauth/revoke")) {
 			if (method !== "POST") return methodNotAllowed();
 			return proxy.revoke(request, await readForm(request, dispatch?.parsedBody, maxBodyBytes));
