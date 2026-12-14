@@ -402,7 +402,12 @@ describe("McpOAuthProxy device authorization grant", () => {
 	});
 
 	it("issues codes, answers pending, then tokens once approved, exactly once", async () => {
-		const started = await start({ client_id: "desktop", resource: RESOURCE, scope: "notes:read" });
+		const started = await start({
+			client_id: "desktop",
+			resource: RESOURCE,
+			scope: "notes:read",
+			device_name: "Build box",
+		});
 		expect(started.status).toBe(200);
 		const body = await started.json();
 		expect(body).toMatchObject({
@@ -412,6 +417,7 @@ describe("McpOAuthProxy device authorization grant", () => {
 			expires_in: 600,
 			interval: 5,
 		});
+		expect(harness.devices.started[0]?.parameters.get("device_name")).toBe("Build box");
 		expect(harness.devices.started[0]).toMatchObject({
 			clientId: "desktop",
 			clientName: "Desktop",

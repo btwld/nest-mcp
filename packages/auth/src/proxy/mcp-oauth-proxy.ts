@@ -893,6 +893,7 @@ export class McpOAuthProxy {
 				scope,
 				resource: boundResource,
 				request,
+				parameters: form,
 			});
 		} catch (error) {
 			if (!(error instanceof McpDeviceAuthorizationError)) throw error;

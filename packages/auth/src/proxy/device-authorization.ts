@@ -22,6 +22,12 @@ export interface McpDeviceAuthorizationStart {
 	readonly resource: string;
 	/** The incoming request, for the host's own admission (for example a rate limit per address). */
 	readonly request: Request;
+	/**
+	 * The request's form parameters, for extension parameters the host defines
+	 * (RFC 8628 §3.1 lets a client send more than `client_id` and `scope`), such
+	 * as a device name to show on the verification page.
+	 */
+	readonly parameters: URLSearchParams;
 }
 
 /** RFC 8628 §3.2: what the host issued for one device authorization. */

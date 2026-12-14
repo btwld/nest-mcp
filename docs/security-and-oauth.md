@@ -301,7 +301,8 @@ the page are the host's, as with host-managed sign-in, so it requires `hostSignI
 1. `POST /oauth/device_authorization` authenticates the client as at `/token`, requires a registered
    client marked `deviceAuthorization: true` (otherwise `unauthorized_client`), validates `resource`
    (`invalid_target`) and `scope` (`invalid_scope`), then calls the host's
-   `deviceAuthorization.start({ clientId, clientName, scope, resource, request })`. The host issues
+   `deviceAuthorization.start({ clientId, clientName, scope, resource, request, parameters })`
+   (`parameters` holds the form, for extension parameters such as a device name). The host issues
    the device code (store only its hash), the user code and the verification URI, and may refuse
    with `McpDeviceAuthorizationError` (`TEMPORARILY_UNAVAILABLE`, answered 429 with `Retry-After`
    when it gives `retryAfterSeconds`, for a rate limit; or `INVALID_REQUEST`).
