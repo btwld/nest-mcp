@@ -76,6 +76,7 @@ export type {
 	McpHostSignInCompletion,
 	McpHostSignInFailure,
 	McpHostSignInOptions,
+	McpHostSignInTransaction,
 	McpHostSignInUrlInput,
 } from "./proxy/host-sign-in.ts";
 export { renderDefaultConsent } from "./proxy/consent.ts";

@@ -1,5 +1,10 @@
-/** Hosts whose `http:` redirect URIs are loopback redirects (RFC 8252 §7.3, §8.3). */
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "[::1]", "localhost"]);
+/**
+ * Loopback IP literals whose `http:` redirect URIs match on any port (RFC 8252
+ * §7.3). `localhost` is left out, as RFC 8252 §8.3 advises: it may resolve to
+ * another interface, or to an address another program listens on. A
+ * registered `localhost` redirect still matches exactly.
+ */
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "[::1]"]);
 
 function parse(value: string): URL | undefined {
 	try {
@@ -21,9 +26,9 @@ function isLoopbackRedirect(url: URL): boolean {
 
 /**
  * Whether a client may use `presented` as its redirect URI: an exact match of
- * a registered one, or a loopback redirect (`http:` on 127.0.0.1, `[::1]` or
- * `localhost`) that differs from a registered loopback redirect only in its
- * port. RFC 8252 §7.3 requires any port for loopback redirects, since a native
+ * a registered one, or a loopback redirect (`http:` on the IP literal
+ * `127.0.0.1` or `[::1]`) that differs from a registered loopback redirect only
+ * in its port. RFC 8252 §7.3 requires any port for loopback redirects, since a native
  * app binds whichever port is free when the authorization starts.
  */
 export function isRegisteredRedirectUri(registered: readonly string[], presented: string): boolean {

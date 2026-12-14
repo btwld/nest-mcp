@@ -194,13 +194,16 @@ callback URL carrying a single-use code bound to the transaction and its session
 
 ### First-party clients, loopback redirects and devices
 
-- **Loopback redirects.** A registered `http:` redirect on `127.0.0.1`, `[::1]` or `localhost`
+- **Loopback redirects.** A registered `http:` redirect on the IP literal `127.0.0.1` or `[::1]`
   matches that redirect on any port (RFC 8252 §7.3), so a native app can bind whichever port is
-  free. The host and path still match exactly; other redirects match exactly.
+  free. The host and path still match exactly; other redirects, `localhost` included (RFC 8252
+  §8.3), match exactly.
 - **First-party clients.** A registered client marked `firstParty: true` is the host's own app: it
   gets no consent screen (signing in is the approval), and its grants slide, each refresh renewing
   the grant for `ttl.grantSeconds`. Client ID metadata documents are self-asserted, so neither flag
-  is honored for them.
+  is honored for them. Without the consent screen, a host sign-in page that completes by itself
+  would issue tokens to any local program that starts the flow: require one explicit user action
+  for first-party transactions (`describeHostSignIn()` says whether a transaction is one).
 - **Device authorization grant** (RFC 8628). With `hostSignIn`, configure `deviceAuthorization`, an
   `McpDeviceAuthorizationProvider`, and mark clients `deviceAuthorization: true`. The proxy serves
   `POST /oauth/device_authorization` (advertised as `device_authorization_endpoint`) and the

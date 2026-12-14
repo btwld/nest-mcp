@@ -27,6 +27,7 @@ import type {
 import { McpHostSignInError } from "./host-sign-in.ts";
 import type {
 	McpHostSignInCompletion,
+	McpHostSignInTransaction,
 	McpHostSignInOptions,
 	McpHostSignInRecord,
 } from "./host-sign-in.ts";
@@ -528,7 +529,11 @@ export class McpOAuthProxy {
 			// cookie still binds the callback to this browser.
 			await this.#stateStore.set(
 				recordKey(this.#issuerFp, "authz", txId),
-				encodeRecord({ ...record, consentedAt: this.#now() } satisfies McpAuthzRecord),
+				encodeRecord({
+					...record,
+					consentedAt: this.#now(),
+					firstParty: true,
+				} satisfies McpAuthzRecord),
 				{ ttlSeconds: this.#ttl.authorizationRequestSeconds },
 			);
 			return withSetCookie(redirectResponse(upstream.authorizationUrl), sessionCookie);
@@ -627,6 +632,37 @@ export class McpOAuthProxy {
 	 * Throws `McpHostSignInError` for an unknown, expired or unconsented
 	 * transaction. Store faults propagate.
 	 */
+	/**
+	 * A live host sign-in transaction (`undefined` when unknown or expired), for
+	 * the host's sign-in page: which client asks, whether it is first-party, and
+	 * for which scopes and resource. A first-party transaction skipped the
+	 * consent screen, so the host must have the user confirm it explicitly
+	 * before calling `completeHostSignIn` (see docs/security-and-oauth.md).
+	 * Store faults propagate.
+	 */
+	async describeHostSignIn(transactionId: string): Promise<McpHostSignInTransaction | undefined> {
+		if (
+			this.#hostSignIn === undefined ||
+			typeof transactionId !== "string" ||
+			transactionId === ""
+		) {
+			return undefined;
+		}
+		const record = decodeRecord<McpAuthzRecord>(
+			await this.#stateStore.get(recordKey(this.#issuerFp, "authz", transactionId)),
+		);
+		const remaining = record === undefined ? 0 : this.#remainingTransactionSeconds(record);
+		if (record === undefined || remaining <= 0) return undefined;
+		return {
+			clientId: record.clientId,
+			clientName: record.clientName,
+			firstParty: record.firstParty === true,
+			scope: record.scope,
+			resource: record.resource,
+			expiresIn: remaining,
+		};
+	}
+
 	async completeHostSignIn(
 		input: McpHostSignInCompletion,
 	): Promise<{ readonly redirectTo: string }> {

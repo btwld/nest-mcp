@@ -55,6 +55,8 @@ export interface McpAuthzRecord {
 	readonly createdAt: number;
 	/** Set when the user approved the consent screen (host sign-in requires it). */
 	readonly consentedAt?: number;
+	/** Set for a first-party client, whose transaction is consented without a consent screen. */
+	readonly firstParty?: true;
 }
 
 /** A single-use authorization code, keyed by sha256(code); the code is never stored. */

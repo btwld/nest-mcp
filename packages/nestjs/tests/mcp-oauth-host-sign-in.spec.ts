@@ -171,6 +171,16 @@ async function authorizeThroughHost(
 	expect(approved.status).toBe(302);
 	expect(approved.headers.get("location")).toBe(`${SIGN_IN_PAGE}?transaction=${tx}`);
 
+	// The host's sign-in page can see who is asking: a third-party client, consented above.
+	expect(
+		await application.get(McpOAuthService).describeHostSignIn("host-server", tx),
+	).toMatchObject({
+		firstParty: false,
+	});
+	expect(
+		await application.get(McpOAuthService).describeHostSignIn("host-server", "unknown"),
+	).toBeUndefined();
+
 	// The host's sign-in endpoint authenticated the user, then:
 	const { redirectTo } = await application
 		.get(McpOAuthService)

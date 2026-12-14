@@ -237,6 +237,17 @@ describe("isRegisteredRedirectUri (RFC 8252 §7.3)", () => {
 		expect(isRegisteredRedirectUri(registered, "http://u@127.0.0.1:1/oauth/callback")).toBe(false);
 	});
 
+	it("matches localhost exactly, never on another port (RFC 8252 §8.3)", () => {
+		const local = ["http://localhost:8080/cb", "http://localhost/cb"];
+		expect(isRegisteredRedirectUri(local, "http://localhost:8080/cb")).toBe(true);
+		expect(isRegisteredRedirectUri(local, "http://localhost/cb")).toBe(true);
+		expect(isRegisteredRedirectUri(local, "http://localhost:9090/cb")).toBe(false);
+		expect(isRegisteredRedirectUri(local, "http://localhost:1/cb")).toBe(false);
+		// Nor does a loopback IP stand in for a registered localhost, or the reverse.
+		expect(isRegisteredRedirectUri(local, "http://127.0.0.1:8080/cb")).toBe(false);
+		expect(isRegisteredRedirectUri(["http://127.0.0.1/cb"], "http://localhost/cb")).toBe(false);
+	});
+
 	it("never relaxes the port of a non-loopback redirect", () => {
 		expect(isRegisteredRedirectUri(registered, "https://app.example.com:8443/callback")).toBe(
 			false,
@@ -263,6 +274,36 @@ describe("McpOAuthProxy first-party clients", () => {
 			Buffer.from(tokens.access_token.split(".")[1] ?? "", "base64url").toString("utf8"),
 		);
 		expect(claims).toMatchObject({ sub: "uid-123", client_id: "desktop", aud: RESOURCE });
+	});
+
+	it("describes a host sign-in transaction, marking first-party ones", async () => {
+		const first = await harness.proxy.authorize(
+			new Request(authorizeUrl("desktop", "http://127.0.0.1:1/oauth/callback", pkce().challenge)),
+		);
+		const firstTx =
+			new URL(first.headers.get("location") ?? "").searchParams.get("transaction") ?? "";
+		expect(await harness.proxy.describeHostSignIn(firstTx)).toMatchObject({
+			clientId: "desktop",
+			firstParty: true,
+			resource: RESOURCE,
+			expiresIn: expect.any(Number),
+		});
+
+		const third = await harness.proxy.authorize(
+			new Request(
+				authorizeUrl("partner", "https://partner.example.com/callback", pkce().challenge),
+			),
+		);
+		const thirdTx = /name="tx" value="([^"]+)"/.exec(await third.text())?.[1] ?? "";
+		expect(await harness.proxy.describeHostSignIn(thirdTx)).toMatchObject({
+			clientId: "partner",
+			firstParty: false,
+		});
+
+		expect(await harness.proxy.describeHostSignIn("unknown")).toBeUndefined();
+		expect(await harness.proxy.describeHostSignIn("")).toBeUndefined();
+		harness.now += 3_600_000;
+		expect(await harness.proxy.describeHostSignIn(firstTx)).toBeUndefined();
 	});
 
 	it("refuses the callback without the transaction's session cookie", async () => {

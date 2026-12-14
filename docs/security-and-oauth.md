@@ -287,10 +287,24 @@ refresh. The flag is honored only for clients the host registered (`source: "reg
 client ID metadata document is self-asserted, so it always gets the consent screen and a fixed
 lifetime. Only mark clients the host itself ships.
 
+A first-party client is public, and with a loopback redirect any local program can start its
+authorization: bind a port, open the authorize URL with its own PKCE challenge, and wait. Without
+the consent screen, nothing in the proxy then asks the user anything. **If the host's sign-in page
+completes by itself** (it reuses a signed-in session and calls `completeHostSignIn` on load), that
+program receives tokens, and with a sliding grant a lasting session, with no user interaction at
+all. RFC 8252 §8.6 warns against processing authorization requests from public native clients
+automatically. So a host that marks a client first-party must require one explicit user action on
+its sign-in page for such a transaction, saying which client signs in as which account
+("Sign in to Stargate as ada@example.com?"). `describeHostSignIn(transactionId)` returns the
+transaction's client, whether it is first-party, its scopes and its resource, so the page can ask
+and the host's completion endpoint can refuse a first-party transaction the page did not confirm.
+
 **Loopback redirect URIs.** RFC 8252 §7.3 requires an authorization server to accept any port on a
 loopback redirect, since a native app binds a free port when it starts an authorization. A
-registered `http:` redirect on `127.0.0.1`, `[::1]` or `localhost` therefore matches a presented one
-that differs only in its port (`isRegisteredRedirectUri`); host, path and query match exactly, a
+registered `http:` redirect on the IP literal `127.0.0.1` or `[::1]` therefore matches a presented
+one that differs only in its port (`isRegisteredRedirectUri`). `localhost` is matched exactly, port
+included: RFC 8252 §8.3 advises against it, since the name may resolve to another interface or an
+address another program holds. Host, path and query match exactly, a
 presented URI with userinfo or a fragment never matches, and `https:` and non-loopback redirects
 match exactly. The token endpoint still requires the exact `redirect_uri` the authorization used.
 

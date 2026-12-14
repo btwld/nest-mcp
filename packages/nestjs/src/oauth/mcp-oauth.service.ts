@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import type {
 	McpHostSignInCompletion,
+	McpHostSignInTransaction,
 	McpOAuthGrantSummary,
 	McpOAuthProxy,
 	McpOAuthRevokeGrantOptions,
@@ -18,6 +19,19 @@ import { McpRuntimeService } from "../mcp-runtime.service.ts";
 @Injectable()
 export class McpOAuthService {
 	constructor(private readonly runtimeService: McpRuntimeService) {}
+
+	/**
+	 * Host-managed sign-in: the live transaction behind the host's sign-in page
+	 * (`undefined` when unknown or expired), so the page can say which client
+	 * signs in, and ask the user to confirm a first-party one, which skipped the
+	 * consent screen. Throws `McpModuleError` when the server has no proxy.
+	 */
+	async describeHostSignIn(
+		serverName: string,
+		transactionId: string,
+	): Promise<McpHostSignInTransaction | undefined> {
+		return this.#requireProxy(serverName).describeHostSignIn(transactionId);
+	}
 
 	/**
 	 * Host-managed sign-in (`oauth.proxy.hostSignIn`): once the host has
