@@ -1,5 +1,11 @@
 # @nest-mcp/apps
 
+## 2.4.0
+
+### Patch Changes
+
+- @nest-mcp/server@2.4.0
+
 ## 2.3.1
 
 ### Patch Changes
