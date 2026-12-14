@@ -58,6 +58,18 @@ export class McpOAuthService {
 	}
 
 	/**
+	 * Verifies an access token this server's proxy issued: signature, issuer,
+	 * audience (one of the proxy's resources), expiry and grant revocation. For
+	 * a host that accepts the proxy's tokens outside the MCP endpoint, such as
+	 * its own HTTP API for a first-party client. Rejects with the SDK's
+	 * `OAuthError` for an invalid token; store faults propagate. Throws
+	 * `McpModuleError` when the server has no proxy.
+	 */
+	async verifyAccessToken(serverName: string, token: string): Promise<AuthInfo> {
+		return this.#requireProxy(serverName).verifier.verifyAccessToken(token);
+	}
+
+	/**
 	 * Loads the upstream tokens for the grant referenced by a verified
 	 * `AuthInfo` (via its `gid` claim). Returns `undefined` when the server has
 	 * no proxy, the token carries no grant id, or the grant has been revoked.

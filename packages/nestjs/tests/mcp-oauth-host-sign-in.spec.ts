@@ -9,7 +9,11 @@ import { McpModule } from "../src/mcp.module.ts";
 import { McpHttpControllerFor } from "../src/mcp-http.controller.ts";
 import { McpOAuthControllerFor } from "../src/oauth/mcp-oauth.controller.ts";
 import { McpOAuthService } from "../src/oauth/mcp-oauth.service.ts";
-import type { McpNestOAuthProxyOptions, McpOAuthHostSignInProvider } from "../src/index.ts";
+import type {
+	McpNestOAuthProxyOptions,
+	McpOAuthDeviceAuthorizationProvider,
+	McpOAuthHostSignInProvider,
+} from "../src/index.ts";
 
 const RESOURCE = "https://mcp.example.com/mcp";
 const CLIENT_ID = "host-client";
@@ -23,6 +27,7 @@ const CLIENT: McpOAuthClient = {
 	tokenEndpointAuthMethod: "none",
 	loopbackOnly: false,
 	source: "registered",
+	deviceAuthorization: true,
 };
 
 const SIGNING = Symbol("SIGNING");
@@ -31,6 +36,32 @@ const HOST = Symbol("HOST");
 const STORE = Symbol("STORE");
 const CLIENTS = Symbol("CLIENTS");
 const UPSTREAM = Symbol("UPSTREAM");
+const DEVICES = Symbol("DEVICES");
+
+/** The host's device sign-ins: one authorization, approved for account-7 as soon as it starts. */
+const devices: McpOAuthDeviceAuthorizationProvider & { redeemed: boolean } = {
+	redeemed: false,
+	start: async ({ scope, resource }) => {
+		devices.redeemed = false;
+		Object.assign(devices, { scope, resource });
+		return {
+			deviceCode: "device-code-1",
+			userCode: "BCDF-GHJK",
+			verificationUri: "https://console.example.com/device",
+			expiresIn: 600,
+		};
+	},
+	poll: async ({ deviceCode }) => {
+		if (deviceCode !== "device-code-1" || devices.redeemed) return { status: "invalid" };
+		devices.redeemed = true;
+		return {
+			status: "approved",
+			accountId: "account-7",
+			scope: ["mcp:invoke"],
+			resource: RESOURCE,
+		};
+	},
+};
 
 function moduleFor(proxy: Partial<McpNestOAuthProxyOptions>) {
 	const ring = createMcpTokenKeyRing({ keys: [generateMcpSigningKey("EdDSA")] });
@@ -60,6 +91,7 @@ function moduleFor(proxy: Partial<McpNestOAuthProxyOptions>) {
 							useValue: { getHostSignIn: () => hostSignIn } satisfies McpOAuthHostSignInProvider,
 						},
 						{ provide: UPSTREAM, useValue: { getUpstream: () => ({}) } },
+						{ provide: DEVICES, useValue: devices },
 						{ provide: STORE, useValue: new McpMemoryOAuthStore() },
 						{
 							provide: CLIENTS,
@@ -240,6 +272,56 @@ describe("oauth.proxy.hostSignIn", () => {
 		await expect(oauth.listGrants("missing-server", "account-7")).rejects.toThrow(
 			/no oauth.proxy configured/,
 		);
+	});
+
+	it("serves the device authorization grant and verifies the proxy's tokens for the host", async () => {
+		application = (
+			await moduleFor({ hostSignIn: HOST, deviceAuthorization: DEVICES })
+		).createNestApplication(new ExpressAdapter());
+		await application.listen(0, "127.0.0.1");
+		const baseUrl = await application.getUrl();
+		const oauth = application.get(McpOAuthService);
+
+		const metadata: Record<string, unknown> = await (
+			await fetch(`${baseUrl}/.well-known/oauth-authorization-server`)
+		).json();
+		expect(metadata["device_authorization_endpoint"]).toBe(
+			"http://127.0.0.1/oauth/device_authorization",
+		);
+		const started = await fetch(`${baseUrl}/oauth/device_authorization`, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({
+				client_id: CLIENT_ID,
+				resource: RESOURCE,
+				scope: "mcp:invoke",
+			}).toString(),
+		});
+		expect(started.status).toBe(200);
+		expect(await started.json()).toMatchObject({ user_code: "BCDF-GHJK", interval: 5 });
+
+		const tokens = await fetch(`${baseUrl}/oauth/token`, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({
+				grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+				device_code: "device-code-1",
+				client_id: CLIENT_ID,
+			}).toString(),
+		});
+		expect(tokens.status).toBe(200);
+		const body: IssuedTokens = await tokens.json();
+		const info = await oauth.verifyAccessToken("host-server", body.access_token);
+		expect(info).toMatchObject({ clientId: CLIENT_ID, scopes: ["mcp:invoke"] });
+		await expect(oauth.verifyAccessToken("host-server", "not-a-token")).rejects.toThrow();
+	});
+
+	it("refuses deviceAuthorization without hostSignIn", async () => {
+		await expect(
+			moduleFor({ upstream: UPSTREAM, deviceAuthorization: DEVICES }).then((compiled) =>
+				compiled.init(),
+			),
+		).rejects.toThrow(/deviceAuthorization requires hostSignIn/);
 	});
 
 	it.each([

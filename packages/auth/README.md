@@ -192,6 +192,22 @@ configure `hostSignIn` instead of an upstream: after consent the browser signs i
 page, and the host completes the transaction with `completeHostSignIn()`, which returns the proxy
 callback URL carrying a single-use code bound to the transaction and its session cookie.
 
+### First-party clients, loopback redirects and devices
+
+- **Loopback redirects.** A registered `http:` redirect on `127.0.0.1`, `[::1]` or `localhost`
+  matches that redirect on any port (RFC 8252 §7.3), so a native app can bind whichever port is
+  free. The host and path still match exactly; other redirects match exactly.
+- **First-party clients.** A registered client marked `firstParty: true` is the host's own app: it
+  gets no consent screen (signing in is the approval), and its grants slide, each refresh renewing
+  the grant for `ttl.grantSeconds`. Client ID metadata documents are self-asserted, so neither flag
+  is honored for them.
+- **Device authorization grant** (RFC 8628). With `hostSignIn`, configure `deviceAuthorization`, an
+  `McpDeviceAuthorizationProvider`, and mark clients `deviceAuthorization: true`. The proxy serves
+  `POST /oauth/device_authorization` (advertised as `device_authorization_endpoint`) and the
+  `urn:ietf:params:oauth:grant-type:device_code` grant at `/oauth/token`; the host issues the codes,
+  shows the verification page, records the user's decision and answers each poll, returning the
+  approval once. The proxy then creates the grant and issues its own tokens.
+
 ### Revocation and authorized applications
 
 The proxy serves RFC 7009 revocation at `POST /oauth/revoke`, advertised as `revocation_endpoint`.

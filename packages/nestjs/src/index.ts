@@ -49,6 +49,7 @@ export type {
 	McpOAuthConsentProvider,
 	McpOAuthFetchProvider,
 	McpOAuthHostSignInProvider,
+	McpOAuthDeviceAuthorizationProvider,
 	McpOAuthSecretProvider,
 	McpOAuthSigningKeyProvider,
 	McpOAuthSubjectResolverProvider,

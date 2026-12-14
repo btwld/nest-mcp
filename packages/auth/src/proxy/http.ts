@@ -10,6 +10,29 @@ export interface McpOAuthClient {
 	readonly clientSecretHash?: string;
 	readonly loopbackOnly: boolean;
 	readonly source: "cimd" | "registered";
+	/**
+	 * The host's own client (honored for `source: "registered"` only; a client
+	 * ID metadata document is self-asserted). The user sees no consent screen:
+	 * signing in is the approval. Its grants slide: every refresh renews the
+	 * grant for `ttl.grantSeconds`, so it lasts while the client is used and
+	 * ends after that long without a refresh.
+	 */
+	readonly firstParty?: boolean;
+	/**
+	 * May use the device authorization grant (RFC 8628) when the proxy
+	 * configures `deviceAuthorization`. Honored for `source: "registered"` only.
+	 */
+	readonly deviceAuthorization?: boolean;
+}
+
+/** A registered client marked `firstParty`. */
+export function isFirstPartyClient(client: McpOAuthClient): boolean {
+	return client.source === "registered" && client.firstParty === true;
+}
+
+/** A registered client allowed the device authorization grant. */
+export function allowsDeviceAuthorization(client: McpOAuthClient): boolean {
+	return client.source === "registered" && client.deviceAuthorization === true;
 }
 
 /** Resolves preconfigured or dynamically-registered (non-CIMD) clients. */

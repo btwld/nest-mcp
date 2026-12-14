@@ -60,6 +60,16 @@ export type {
 	McpUpstreamSubjectResolver,
 } from "./proxy/mcp-oauth-proxy.ts";
 export type { McpOAuthClient, McpOAuthClientResolver } from "./proxy/http.ts";
+export { McpDeviceAuthorizationError } from "./proxy/device-authorization.ts";
+export type {
+	McpDeviceAuthorizationFailure,
+	McpDeviceAuthorizationIssued,
+	McpDeviceAuthorizationPoll,
+	McpDeviceAuthorizationPollResult,
+	McpDeviceAuthorizationProvider,
+	McpDeviceAuthorizationStart,
+} from "./proxy/device-authorization.ts";
+export { isRegisteredRedirectUri } from "./proxy/redirect-uri.ts";
 export { McpHostSignInError } from "./proxy/host-sign-in.ts";
 export type {
 	McpHostAccountCheck,

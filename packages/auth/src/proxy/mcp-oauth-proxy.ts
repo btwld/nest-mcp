@@ -19,6 +19,11 @@ import type { McpOAuthStore } from "../stores/store.types.ts";
 import type { McpUpstreamAdapter } from "../upstream/mcp-oauth-upstream.ts";
 import { renderDefaultConsent } from "./consent.ts";
 import type { McpConsentRenderer } from "./consent.ts";
+import { McpDeviceAuthorizationError } from "./device-authorization.ts";
+import type {
+	McpDeviceAuthorizationIssued,
+	McpDeviceAuthorizationProvider,
+} from "./device-authorization.ts";
 import { McpHostSignInError } from "./host-sign-in.ts";
 import type {
 	McpHostSignInCompletion,
@@ -26,6 +31,7 @@ import type {
 	McpHostSignInRecord,
 } from "./host-sign-in.ts";
 import { isS256Method, isValidS256Challenge, verifyPkceS256 } from "./pkce.ts";
+import { isRegisteredRedirectUri } from "./redirect-uri.ts";
 import { verifyClientSecret } from "./client-secret.ts";
 import {
 	decodeRecord,
@@ -42,6 +48,8 @@ import type {
 	McpRefreshRecord,
 } from "./records.ts";
 import {
+	allowsDeviceAuthorization,
+	isFirstPartyClient,
 	isSameOriginRequest,
 	jsonResponse,
 	oauthErrorResponse,
@@ -57,6 +65,9 @@ import type { McpOAuthClient, McpOAuthClientResolver } from "./http.ts";
 const COOKIE_AUTHZ_PREFIX = "__Host-nest_mcp_authz_";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
+const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+/** RFC 8628 §3.2: the polling interval when the host gives none. */
+const DEFAULT_DEVICE_POLL_INTERVAL_SECONDS = 5;
 /**
  * How much longer than an access token a revocation marker lives: the
  * verifier's largest clock skew (120 s), so an access token cannot verify
@@ -139,6 +150,12 @@ export interface McpOAuthProxyOptions {
 	readonly upstream?: McpUpstreamAdapter;
 	/** Host-managed sign-in on the host's own page, for hosts without a redirectable IdP. */
 	readonly hostSignIn?: McpHostSignInOptions;
+	/**
+	 * The device authorization grant (RFC 8628), for registered clients marked
+	 * `deviceAuthorization`. The host owns the codes, the verification page and
+	 * the decision (see `McpDeviceAuthorizationProvider`). Requires `hostSignIn`.
+	 */
+	readonly deviceAuthorization?: McpDeviceAuthorizationProvider;
 	readonly stateStore: McpOAuthStore;
 	/**
 	 * Defaults to `stateStore`. Holds grants; {@link McpOAuthProxy.listGrants}
@@ -180,6 +197,7 @@ export class McpOAuthProxy {
 	readonly #secrets: McpOAuthSecretKeyring;
 	readonly #upstream: McpUpstreamAdapter | undefined;
 	readonly #hostSignIn: McpHostSignInOptions | undefined;
+	readonly #deviceAuthorization: McpDeviceAuthorizationProvider | undefined;
 	readonly #stateStore: McpOAuthStore;
 	readonly #tokenStore: McpOAuthStore;
 	readonly #cimd: McpClientIdMetadataResolver | undefined;
@@ -202,6 +220,12 @@ export class McpOAuthProxy {
 			);
 		}
 		if (options.hostSignIn !== undefined) assertHostSignInOptions(options.hostSignIn);
+		if (options.deviceAuthorization !== undefined && options.hostSignIn === undefined) {
+			throw new McpOAuthConfigError(
+				"INVALID_OPTIONS",
+				"deviceAuthorization requires hostSignIn: the host approves device sign-ins.",
+			);
+		}
 		this.#issuer = options.issuer.replace(/\/$/, "");
 		this.#basePath = normalizeBasePath(options.basePath);
 		this.#issuerFp = issuerFingerprint(this.#issuer);
@@ -212,6 +236,7 @@ export class McpOAuthProxy {
 		this.#secrets = options.secrets;
 		this.#upstream = options.upstream;
 		this.#hostSignIn = options.hostSignIn;
+		this.#deviceAuthorization = options.deviceAuthorization;
 		this.#stateStore = options.stateStore;
 		this.#tokenStore = options.tokenStore ?? options.stateStore;
 		this.#cimd = options.cimd;
@@ -228,6 +253,7 @@ export class McpOAuthProxy {
 				: { scopesSupported: options.scopesSupported }),
 			clientIdMetadataDocumentSupported: options.cimd !== undefined,
 			revocationSupported: true,
+			deviceAuthorizationSupported: options.deviceAuthorization !== undefined,
 		});
 		this.#verifier = createMcpProxyTokenVerifier({
 			ring: this.#ring,
@@ -412,7 +438,7 @@ export class McpOAuthProxy {
 			);
 		}
 		const redirectUri = params.get("redirect_uri");
-		if (redirectUri === null || !client.redirectUris.includes(redirectUri)) {
+		if (redirectUri === null || !isRegisteredRedirectUri(client.redirectUris, redirectUri)) {
 			return renderErrorResponse(
 				400,
 				"invalid_request",
@@ -443,12 +469,7 @@ export class McpOAuthProxy {
 		const requestedScopes = (params.get("scope") ?? "")
 			.split(" ")
 			.filter((scope) => scope.length > 0);
-		if (
-			this.#scopesSupported !== undefined &&
-			!requestedScopes.every((scope) => this.#scopesSupported?.has(scope))
-		) {
-			return fail("invalid_scope");
-		}
+		if (!this.#supportsScopes(requestedScopes)) return fail("invalid_scope");
 
 		const txId = randomToken(18);
 		const sessionSecret = randomToken();
@@ -498,6 +519,20 @@ export class McpOAuthProxy {
 			createdAt: this.#now(),
 			...(state === undefined ? {} : { clientState: state }),
 		};
+		const sessionCookie = setCookieHeader(authzCookieName(txId), sessionSecret, {
+			maxAgeSeconds: this.#ttl.authorizationRequestSeconds,
+		});
+		if (isFirstPartyClient(client)) {
+			// The host's own client: signing in is the approval, so the transaction is
+			// consented now and the browser goes straight on to sign in. The session
+			// cookie still binds the callback to this browser.
+			await this.#stateStore.set(
+				recordKey(this.#issuerFp, "authz", txId),
+				encodeRecord({ ...record, consentedAt: this.#now() } satisfies McpAuthzRecord),
+				{ ttlSeconds: this.#ttl.authorizationRequestSeconds },
+			);
+			return withSetCookie(redirectResponse(upstream.authorizationUrl), sessionCookie);
+		}
 		await this.#stateStore.set(recordKey(this.#issuerFp, "authz", txId), encodeRecord(record), {
 			ttlSeconds: this.#ttl.authorizationRequestSeconds,
 		});
@@ -517,12 +552,7 @@ export class McpOAuthProxy {
 			transactionId: txId,
 			csrfToken: csrf,
 		});
-		return withSetCookie(
-			consent,
-			setCookieHeader(authzCookieName(txId), sessionSecret, {
-				maxAgeSeconds: this.#ttl.authorizationRequestSeconds,
-			}),
-		);
+		return withSetCookie(consent, sessionCookie);
 	}
 
 	/** POST /oauth/authorize/consent */
@@ -707,10 +737,7 @@ export class McpOAuthProxy {
 					description: "The sign-in could not be verified.",
 				});
 			}
-			subject =
-				this.#hostSignIn.subject === "verbatim"
-					? signIn.accountId
-					: this.#secrets.subjectPseudonym(record.upstreamIssuer, signIn.accountId);
+			subject = this.#hostSubject(this.#hostSignIn, signIn.accountId);
 			tenantId = signIn.tenantId;
 			account = {
 				id: signIn.accountId,
@@ -750,10 +777,7 @@ export class McpOAuthProxy {
 					: { expiresAt: Math.floor(this.#now() / 1_000) + tokens.expires_in }),
 			};
 		}
-		const grantId = randomToken(18);
-		const createdAt = this.#now();
-		const grant: McpGrantRecord = {
-			grantId,
+		const { grantId } = await this.#createGrant({
 			clientId: record.clientId,
 			clientName: record.clientName,
 			subject,
@@ -761,12 +785,8 @@ export class McpOAuthProxy {
 			scope: record.scope,
 			...(upstreamTokens === undefined ? {} : { upstream: upstreamTokens }),
 			...(account === undefined ? {} : { account }),
-			generation: 0,
-			createdAt,
-			expiresAt: createdAt + this.#ttl.grantSeconds * 1_000,
 			...(tenantId === undefined ? {} : { tenantId }),
-		};
-		await this.#writeGrant(grant);
+		});
 		const authorizationCode = randomToken();
 		const codeRecord: McpCodeRecord = {
 			clientId: record.clientId,
@@ -790,6 +810,197 @@ export class McpOAuthProxy {
 		return redirectResponse(target.href);
 	}
 
+	/**
+	 * Creates a grant: what a user approved, for one client, subject, resource
+	 * and scopes, lasting `ttl.grantSeconds`.
+	 */
+	async #createGrant(
+		input: Omit<McpGrantRecord, "grantId" | "generation" | "createdAt" | "expiresAt">,
+	): Promise<McpGrantRecord> {
+		const createdAt = this.#now();
+		const grant: McpGrantRecord = {
+			...input,
+			grantId: randomToken(18),
+			generation: 0,
+			createdAt,
+			expiresAt: createdAt + this.#ttl.grantSeconds * 1_000,
+		};
+		await this.#writeGrant(grant);
+		return grant;
+	}
+
+	/** The access-token subject for a host account (see `McpHostSignInOptions.subject`). */
+	#hostSubject(hostSignIn: McpHostSignInOptions, accountId: string): string {
+		return hostSignIn.subject === "verbatim"
+			? accountId
+			: this.#secrets.subjectPseudonym(hostSignIn.issuer, accountId);
+	}
+
+	/**
+	 * POST /oauth/device_authorization — RFC 8628 §3.1: validates the client,
+	 * resource and scopes, then asks the host for the codes. The client
+	 * authenticates as at `/token` (a public client sends `client_id`) and must
+	 * be a registered client marked `deviceAuthorization`.
+	 */
+	async deviceAuthorization(request: Request, form: URLSearchParams): Promise<Response> {
+		try {
+			return await this.#startDeviceAuthorization(request, form);
+		} catch (error) {
+			return storeFaultResponse(error);
+		}
+	}
+
+	async #startDeviceAuthorization(request: Request, form: URLSearchParams): Promise<Response> {
+		const provider = this.#deviceAuthorization;
+		if (provider === undefined) {
+			return oauthErrorResponse(
+				404,
+				OAuthErrorCode.InvalidRequest,
+				"The device authorization grant is not enabled.",
+			);
+		}
+		const presentedClientId = clientIdFrom(request, form);
+		if (presentedClientId === undefined) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidClient, "client_id is required.");
+		}
+		const client = await this.#resolveClient(presentedClientId);
+		if (client === undefined) {
+			return oauthErrorResponse(401, OAuthErrorCode.InvalidClient, "Unknown client.");
+		}
+		const authFailure = this.#authenticateClient(request, form, client);
+		if (authFailure !== undefined) return authFailure;
+		if (!allowsDeviceAuthorization(client)) {
+			return oauthErrorResponse(
+				400,
+				OAuthErrorCode.UnauthorizedClient,
+				"This client may not use the device authorization grant.",
+			);
+		}
+		const resource = form.get("resource");
+		const boundResource = resource === null ? undefined : this.#matchResource(resource);
+		if (boundResource === undefined) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidTarget, "A valid resource is required.");
+		}
+		const scope = (form.get("scope") ?? "").split(" ").filter((entry) => entry.length > 0);
+		if (!this.#supportsScopes(scope)) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidScope, "Unsupported scope.");
+		}
+		let issued: McpDeviceAuthorizationIssued;
+		try {
+			issued = await provider.start({
+				clientId: client.clientId,
+				clientName: client.clientName,
+				scope,
+				resource: boundResource,
+				request,
+			});
+		} catch (error) {
+			if (!(error instanceof McpDeviceAuthorizationError)) throw error;
+			if (error.code === "INVALID_REQUEST") {
+				return oauthErrorResponse(400, OAuthErrorCode.InvalidRequest, error.message);
+			}
+			const retryAfter = error.options.retryAfterSeconds;
+			return retryAfter === undefined
+				? oauthErrorResponse(503, OAuthErrorCode.TemporarilyUnavailable, error.message)
+				: oauthErrorResponse(429, OAuthErrorCode.TemporarilyUnavailable, error.message, {
+						"retry-after": String(Math.max(1, Math.ceil(retryAfter))),
+					});
+		}
+		return jsonResponse(200, {
+			device_code: issued.deviceCode,
+			user_code: issued.userCode,
+			verification_uri: issued.verificationUri,
+			...(issued.verificationUriComplete === undefined
+				? {}
+				: { verification_uri_complete: issued.verificationUriComplete }),
+			expires_in: issued.expiresIn,
+			interval: issued.interval ?? DEFAULT_DEVICE_POLL_INTERVAL_SECONDS,
+		});
+	}
+
+	/**
+	 * RFC 8628 §3.4–3.5: one poll. The host answers it; once it reports the
+	 * approval (at most once per device code), the grant is created and tokens
+	 * are issued as for an authorization code.
+	 */
+	async #exchangeDeviceCode(request: Request, form: URLSearchParams): Promise<Response> {
+		const provider = this.#deviceAuthorization;
+		const hostSignIn = this.#hostSignIn;
+		if (provider === undefined || hostSignIn === undefined) {
+			return oauthErrorResponse(
+				400,
+				OAuthErrorCode.UnsupportedGrantType,
+				"Unsupported grant_type.",
+			);
+		}
+		const presentedClientId = clientIdFrom(request, form);
+		if (presentedClientId === undefined) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidClient, "client_id is required.");
+		}
+		const deviceCode = form.get("device_code");
+		if (deviceCode === null || deviceCode.length === 0) {
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidRequest, "Missing device_code.");
+		}
+		const client = await this.#resolveClient(presentedClientId);
+		if (client === undefined) {
+			return oauthErrorResponse(401, OAuthErrorCode.InvalidClient, "Unknown client.");
+		}
+		const authFailure = this.#authenticateClient(request, form, client);
+		if (authFailure !== undefined) return authFailure;
+		if (!allowsDeviceAuthorization(client)) {
+			return oauthErrorResponse(
+				400,
+				OAuthErrorCode.UnauthorizedClient,
+				"This client may not use the device authorization grant.",
+			);
+		}
+		const result = await provider.poll({ deviceCode, clientId: client.clientId });
+		switch (result.status) {
+			case "pending":
+				return oauthErrorResponse(400, "authorization_pending", "The user has not decided yet.");
+			case "slow_down":
+				return oauthErrorResponse(400, "slow_down", "Poll less often.");
+			case "denied":
+				return oauthErrorResponse(400, OAuthErrorCode.AccessDenied, "The user denied the sign-in.");
+			case "expired":
+				return oauthErrorResponse(400, "expired_token", "The device code has expired.");
+			case "invalid":
+				return oauthErrorResponse(400, OAuthErrorCode.InvalidGrant, "Invalid device_code.");
+			case "approved":
+				break;
+		}
+		const resource = this.#matchResource(result.resource);
+		if (
+			typeof result.accountId !== "string" ||
+			result.accountId.length === 0 ||
+			resource === undefined ||
+			!this.#supportsScopes(result.scope)
+		) {
+			// The host answered with something the proxy never handed it.
+			return oauthErrorResponse(400, OAuthErrorCode.InvalidGrant, "Invalid device_code.");
+		}
+		const grant = await this.#createGrant({
+			clientId: client.clientId,
+			clientName: client.clientName,
+			subject: this.#hostSubject(hostSignIn, result.accountId),
+			resource,
+			scope: [...result.scope],
+			account: {
+				id: result.accountId,
+				...(result.signedInAt === undefined ? {} : { signedInAt: result.signedInAt }),
+			},
+			...(result.tenantId === undefined ? {} : { tenantId: result.tenantId }),
+		});
+		return this.#issueTokens(grant, grant.scope);
+	}
+
+	#supportsScopes(scope: readonly string[]): boolean {
+		return (
+			this.#scopesSupported === undefined ||
+			scope.every((entry) => this.#scopesSupported?.has(entry))
+		);
+	}
+
 	/** POST /oauth/token */
 	async token(request: Request, form: URLSearchParams): Promise<Response> {
 		const grantType = form.get("grant_type");
@@ -797,6 +1008,7 @@ export class McpOAuthProxy {
 			if (grantType === "authorization_code") return await this.#exchangeCode(request, form);
 			if (grantType === "refresh_token") return await this.#exchangeRefreshToken(request, form);
 			if (grantType === TOKEN_EXCHANGE_GRANT) return await this.#exchangeToken(request, form);
+			if (grantType === DEVICE_CODE_GRANT) return await this.#exchangeDeviceCode(request, form);
 			return oauthErrorResponse(
 				400,
 				OAuthErrorCode.UnsupportedGrantType,
@@ -1087,6 +1299,14 @@ export class McpOAuthProxy {
 			}
 			// A revocation that raced this refresh may have run before the write
 			// above; undo the write rather than resurrect the grant.
+			if (await this.#isGrantRevoked(grant.grantId)) {
+				await this.#revokeGrant(grant.grantId);
+				return oauthErrorResponse(400, OAuthErrorCode.InvalidGrant, "Grant not found.");
+			}
+		} else if (isFirstPartyClient(client)) {
+			// A first-party session slides: each refresh renews the grant in full.
+			nextGrant = { ...grant, expiresAt: this.#now() + this.#ttl.grantSeconds * 1_000 };
+			await this.#writeGrant(nextGrant);
 			if (await this.#isGrantRevoked(grant.grantId)) {
 				await this.#revokeGrant(grant.grantId);
 				return oauthErrorResponse(400, OAuthErrorCode.InvalidGrant, "Grant not found.");

@@ -277,6 +277,49 @@ grant (its live access tokens are denied by `gid`), and a thrown error answers
 `temporarily_unavailable` and restores the refresh handle. Without it, a grant keeps refreshing until
 it expires, since there is no upstream refresh to fail.
 
+**First-party clients.** A host's own app (a desktop app, a command line) is a registered client
+marked `firstParty: true`. `/oauth/authorize` then skips the consent screen: the transaction is
+recorded as consented and the browser goes straight to the sign-in page (or the upstream), with the
+same per-transaction session cookie, so the callback still completes only in the browser that
+started it. Its grants slide: a refresh renews the grant for `ttl.grantSeconds`, so the session
+lasts while the app is used and ends after that long idle, and `confirmAccount` still runs on every
+refresh. The flag is honored only for clients the host registered (`source: "registered"`): a
+client ID metadata document is self-asserted, so it always gets the consent screen and a fixed
+lifetime. Only mark clients the host itself ships.
+
+**Loopback redirect URIs.** RFC 8252 §7.3 requires an authorization server to accept any port on a
+loopback redirect, since a native app binds a free port when it starts an authorization. A
+registered `http:` redirect on `127.0.0.1`, `[::1]` or `localhost` therefore matches a presented one
+that differs only in its port (`isRegisteredRedirectUri`); host, path and query match exactly, a
+presented URI with userinfo or a fragment never matches, and `https:` and non-loopback redirects
+match exactly. The token endpoint still requires the exact `redirect_uri` the authorization used.
+
+**Device authorization grant** (RFC 8628). A device without a browser (a command line, a remote
+shell) signs in with a code the user approves elsewhere. The protocol is the proxy's, the state and
+the page are the host's, as with host-managed sign-in, so it requires `hostSignIn`:
+
+1. `POST /oauth/device_authorization` authenticates the client as at `/token`, requires a registered
+   client marked `deviceAuthorization: true` (otherwise `unauthorized_client`), validates `resource`
+   (`invalid_target`) and `scope` (`invalid_scope`), then calls the host's
+   `deviceAuthorization.start({ clientId, clientName, scope, resource, request })`. The host issues
+   the device code (store only its hash), the user code and the verification URI, and may refuse
+   with `McpDeviceAuthorizationError` (`TEMPORARILY_UNAVAILABLE`, answered 429 with `Retry-After`
+   when it gives `retryAfterSeconds`, for a rate limit; or `INVALID_REQUEST`).
+2. The user opens the host's verification page, signs in there, checks the code and the client
+   name, and approves or denies. Rate-limit wrong codes per user: user codes are short.
+3. Each poll (`grant_type=urn:ietf:params:oauth:grant-type:device_code`) calls
+   `deviceAuthorization.poll({ deviceCode, clientId })`. `pending`, `slow_down`, `denied`,
+   `expired` and `invalid` answer `authorization_pending`, `slow_down`, `access_denied`,
+   `expired_token` and `invalid_grant`. `approved` must be returned at most once per device code
+   (redeem it atomically), with the approving account, its `signedInAt`, and the scope and resource
+   given to `start`; the proxy re-validates them, creates the grant with the account recorded (so
+   `confirmAccount` runs on its refreshes) and issues tokens as for an authorization code.
+
+`McpOAuthService.verifyAccessToken(serverName, token)` verifies the proxy's tokens (signature,
+issuer, audience, expiry, grant revocation) for a host that accepts them outside the MCP endpoint,
+such as its own API for a first-party client. A host doing so should also check the token's
+`client_id`, so that tokens of third-party clients reach only the MCP endpoint.
+
 **Revocation and grant management.** The proxy serves RFC 7009 token revocation at
 `POST /oauth/revoke` and advertises it as `revocation_endpoint` (with
 `revocation_endpoint_auth_methods_supported`). The client authenticates as at `/token` (a public
