@@ -26,8 +26,33 @@ export interface McpHttpDocumentFetcher {
 	fetchDocument(url: URL, options: McpDocumentFetchOptions): Promise<McpFetchedDocument>;
 }
 
+/**
+ * Why a guarded request failed:
+ *
+ * - `insecure-url`: the URL is not absolute, its scheme is not admitted, or it
+ *   carries userinfo, a fragment or a query that is not allowed.
+ * - `blocked-address`: the host is, or resolves to, a blocked address range.
+ * - `host-not-allowed`: the host is outside the configured allowlist or the
+ *   admitted origin.
+ * - `redirect`: the upstream answered with a 3xx. `createSsrfGuardedFetch` and
+ *   `createStreamingSsrfGuardedFetch` never follow one; the document fetcher
+ *   returns the 3xx status to its caller instead of throwing.
+ * - `too-large`: the response exceeds a byte limit.
+ * - `timeout`: the request timed out, went idle or was aborted.
+ * - `network`: any other failure, such as a failed lookup or connection or an
+ *   invalid upstream response.
+ *
+ * More reasons may be added in a minor release: keep a default branch when
+ * switching over this type.
+ */
 export type McpDocumentFetchFailure =
-	"insecure-url" | "blocked-address" | "host-not-allowed" | "too-large" | "timeout" | "network";
+	| "insecure-url"
+	| "blocked-address"
+	| "host-not-allowed"
+	| "redirect"
+	| "too-large"
+	| "timeout"
+	| "network";
 
 export class McpDocumentFetchError extends Error {
 	readonly code = "MCP_DOCUMENT_FETCH_FAILED";
@@ -408,7 +433,7 @@ export function createSsrfGuardedFetch(options?: McpSsrfGuardedFetchOptions): Mc
 				if (status >= 300 && status < 400) {
 					response.destroy();
 					request.destroy();
-					fail(new McpDocumentFetchError("network", "OAuth endpoints must not redirect."));
+					fail(new McpDocumentFetchError("redirect", "OAuth endpoints must not redirect."));
 					return;
 				}
 				const chunks: Buffer[] = [];

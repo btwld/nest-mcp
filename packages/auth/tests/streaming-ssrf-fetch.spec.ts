@@ -233,7 +233,9 @@ describe("createStreamingSsrfGuardedFetch transport", () => {
 	it("rejects any 3xx rather than following it", async () => {
 		await expect(loopbackFetch()(`${origin()}/redirect`)).rejects.toMatchObject({
 			name: "McpDocumentFetchError",
-			reason: "network",
+			code: "MCP_DOCUMENT_FETCH_FAILED",
+			reason: "redirect",
+			message: "Guarded endpoints must not redirect.",
 		});
 	});
 });
@@ -305,7 +307,7 @@ describe("admitMcpHttpEndpoint and openGuardedFetch", () => {
 				reason: "host-not-allowed",
 			});
 			await expect(lease.fetch(`${origin()}/redirect`)).rejects.toMatchObject({
-				reason: "network",
+				reason: "redirect",
 			});
 			await expect((await lease.fetch(`${origin()}/sse-bounded-events`)).text()).resolves.toContain(
 				"data: ",

@@ -440,6 +440,12 @@ function toMetadataError(cause: unknown): McpClientIdMetadataError {
 					"client_id host is not in the configured allowlist.",
 					{ cause },
 				);
+			case "redirect":
+				return new McpClientIdMetadataError(
+					"redirect-not-allowed",
+					"Client ID metadata documents must not redirect.",
+					{ cause },
+				);
 			case "too-large":
 				return new McpClientIdMetadataError(
 					"too-large",
