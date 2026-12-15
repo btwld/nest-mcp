@@ -1,5 +1,17 @@
 # @nest-mcp/nestjs
 
+## 2.4.1
+
+### Patch Changes
+
+- Updated dependencies [739dd2b]
+  - @nest-mcp/server@2.4.1
+  - @nest-mcp/auth@2.4.1
+  - @nest-mcp/client@2.4.1
+  - @nest-mcp/core@2.4.1
+  - @nest-mcp/gateway@2.4.1
+  - @nest-mcp/manager@2.4.1
+
 ## 2.4.0
 
 ### Minor Changes
