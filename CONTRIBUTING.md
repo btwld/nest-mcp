@@ -93,6 +93,11 @@ guarded publisher refuses to run outside GitHub Actions on `main`, from a dirty 
 version set outside the Changesets fixed group, or with a prerelease identifier that disagrees with
 `.changeset/pre.json`.
 
+The publisher releases one package at a time and waits up to twenty minutes for npm to make each
+version installable. If a run still fails partway, rerun it: packages already at the target version
+are skipped, a version npm is still finalizing is awaited rather than published again, and the rest
+are published.
+
 ### One-time npm bootstrap
 
 npm only lets maintainers configure a trusted publisher after a package exists. `@nest-mcp/client`,
