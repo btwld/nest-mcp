@@ -1,5 +1,12 @@
 # @nest-mcp/server
 
+## 2.4.1
+
+### Patch Changes
+
+- 739dd2b: Return a Bearer discovery challenge with configured resource metadata and scopes when a request has no Bearer credentials. Reserve token errors for actual Bearer attempts, in line with RFC 6750 section 3.1.
+- @nest-mcp/core@2.4.1
+
 ## 2.4.0
 
 ### Patch Changes

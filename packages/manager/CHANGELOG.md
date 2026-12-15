@@ -1,5 +1,12 @@
 # @nest-mcp/manager
 
+## 2.4.1
+
+### Patch Changes
+
+- @nest-mcp/client@2.4.1
+  - @nest-mcp/core@2.4.1
+
 ## 2.4.0
 
 ### Patch Changes
