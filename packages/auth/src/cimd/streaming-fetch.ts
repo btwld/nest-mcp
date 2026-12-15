@@ -460,7 +460,7 @@ function sendGuardedStreamingRequest(context: {
 			// by construction; a 3xx is then a policy failure, not a hop.
 			if (status >= 300 && status < 400) {
 				abandon(
-					new McpDocumentFetchError("network", "Guarded endpoints must not redirect."),
+					new McpDocumentFetchError("redirect", "Guarded endpoints must not redirect."),
 					response,
 				);
 				return;

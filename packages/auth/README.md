@@ -75,6 +75,39 @@ behavior — https only, any host outside the blocked ranges):
   (127.0.0.0/8 or `::1`); a mixed answer set still fails, `https:` keeps blocking loopback, and
   `::ffff:127.0.0.1` is deliberately not loopback. `isLoopbackAddress` is exported.
 
+### Failure reasons
+
+Every guarded transport rejects with `McpDocumentFetchError` (exported from `@nest-mcp/auth/cimd`),
+whose `code` is `MCP_DOCUMENT_FETCH_FAILED` and whose `reason` says what went wrong:
+
+| `reason`           | Meaning                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------- |
+| `insecure-url`     | Not an absolute URL, a scheme that is not admitted, or userinfo, a fragment or a query. |
+| `blocked-address`  | The host is, or resolves to, a blocked address range.                                   |
+| `host-not-allowed` | The host is outside `allowedHosts` or the admitted origin.                              |
+| `redirect`         | The upstream answered with a 3xx.                                                       |
+| `too-large`        | The response exceeds a byte limit.                                                      |
+| `timeout`          | The request timed out, went idle or was aborted.                                        |
+| `network`          | Any other failure: a failed lookup or connection, or an invalid upstream response.      |
+
+`createSsrfGuardedFetch` and `createStreamingSsrfGuardedFetch` never follow a redirect and reject a
+3xx with `redirect`. `createNodeDocumentFetcher` returns the 3xx status to its caller instead; the
+CIMD resolver turns it into `redirect-not-allowed`. Reasons may be added in a minor release, so keep
+a default branch when switching over `McpDocumentFetchFailure`.
+
+```ts
+import { McpDocumentFetchError } from "@nest-mcp/auth/cimd";
+
+try {
+	await guardedFetch(url);
+} catch (error) {
+	if (error instanceof McpDocumentFetchError && error.reason === "redirect") {
+		// The endpoint tried to send the request elsewhere.
+	}
+	throw error;
+}
+```
+
 ### Streaming transport fetch
 
 `createStreamingSsrfGuardedFetch` is a complete `FetchLike`, so it drops straight into
@@ -91,7 +124,7 @@ const fetch = createStreamingSsrfGuardedFetch({
 
 It keeps the connect-time DNS pinning, blocked-range predicate, SNI pinning, and forced
 `accept-encoding: identity` of the buffering fetch, is `redirect: "manual"` by construction (a 3xx is
-rejected, never followed), and hands back a live body:
+rejected with reason `redirect`, never followed), and hands back a live body:
 
 - `maxResponseBytes` (default 4 MiB) is a running total for ordinary responses, also checked against
   a declared `Content-Length` before a byte is read.

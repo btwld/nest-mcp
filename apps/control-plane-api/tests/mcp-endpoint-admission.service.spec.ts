@@ -71,6 +71,7 @@ describe("McpEndpointAdmissionService", () => {
 		["blocked-address", "MCP_ENDPOINT_REJECTED"],
 		["host-not-allowed", "MCP_ENDPOINT_REJECTED"],
 		["insecure-url", "MCP_ENDPOINT_REJECTED"],
+		["redirect", "MCP_DOCUMENT_FETCH_FAILED"],
 		["too-large", "MCP_DOCUMENT_FETCH_FAILED"],
 		["timeout", "MCP_DOCUMENT_FETCH_FAILED"],
 		["network", "MCP_DOCUMENT_FETCH_FAILED"],

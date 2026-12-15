@@ -142,6 +142,12 @@ const handler: RequestListener = (request, response) => {
 		response.end(JSON.stringify({ ok: true }));
 		return;
 	}
+	const redirect = /^\/redirect\/(30[12378])$/u.exec(request.url ?? "");
+	if (redirect !== null) {
+		response.writeHead(Number(redirect[1]), { location: "http://127.0.0.1/steal" });
+		response.end();
+		return;
+	}
 	response.writeHead(200, { "content-type": "text/plain" });
 	response.end("guarded");
 };
@@ -227,6 +233,32 @@ describe("guarded fetch host allowlist", () => {
 				accept: "application/json",
 			}),
 		).rejects.toMatchObject({ reason: "host-not-allowed" });
+	});
+});
+
+describe("guarded fetch redirects", () => {
+	it.each([301, 302, 303, 307, 308])(
+		"rejects a %i with its own reason rather than following it",
+		async (status) => {
+			const guarded = createSsrfGuardedFetch({ lookup, allowLoopbackHttp: true });
+			await expect(guarded(`${origin()}/redirect/${String(status)}`)).rejects.toMatchObject({
+				name: "McpDocumentFetchError",
+				code: "MCP_DOCUMENT_FETCH_FAILED",
+				reason: "redirect",
+				message: "OAuth endpoints must not redirect.",
+			});
+		},
+	);
+
+	it("leaves a 3xx to the caller of the document fetcher", async () => {
+		const fetcher = createNodeDocumentFetcher({ lookup, allowLoopbackHttp: true });
+		await expect(
+			fetcher.fetchDocument(new URL(`${origin()}/redirect/302`), {
+				maxBytes: 8_192,
+				totalTimeoutMs: 2_000,
+				accept: "application/json",
+			}),
+		).resolves.toMatchObject({ status: 302 });
 	});
 });
 

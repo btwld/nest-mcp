@@ -5,6 +5,7 @@ import {
 	isBlockedDocumentAddress,
 	isClientIdMetadataUrl,
 	McpClientIdMetadataError,
+	McpDocumentFetchError,
 	validateClientIdMetadataDocument,
 } from "../src/cimd/index.ts";
 import type { McpFetchedDocument, McpHttpDocumentFetcher } from "../src/cimd/index.ts";
@@ -320,6 +321,20 @@ describe("resolver caching and throttling", () => {
 			});
 			await expect(resolver.resolve(CLIENT_ID)).rejects.toMatchObject({ failure });
 		}
+	});
+
+	it("maps a fetcher that refuses the redirect itself to redirect-not-allowed", async () => {
+		const resolver = createMcpClientIdMetadataResolver({
+			fetcher: stubFetcher(() => {
+				throw new McpDocumentFetchError("redirect", "Guarded endpoints must not redirect.");
+			}),
+			now: () => 0,
+		});
+		await expect(resolver.resolve(CLIENT_ID)).rejects.toMatchObject({
+			failure: "redirect-not-allowed",
+			oauthError: "invalid_client",
+			message: "Client ID metadata documents must not redirect.",
+		});
 	});
 
 	it("bounds the LRU cache", async () => {
