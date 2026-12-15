@@ -77,8 +77,9 @@ behavior — https only, any host outside the blocked ranges):
 
 ### Failure reasons
 
-Every guarded transport rejects with `McpDocumentFetchError` (exported from `@nest-mcp/auth/cimd`),
-whose `code` is `MCP_DOCUMENT_FETCH_FAILED` and whose `reason` says what went wrong:
+A guarded transport that refuses or fails a request throws `McpDocumentFetchError` (exported from
+`@nest-mcp/auth/cimd`), whose `code` is `MCP_DOCUMENT_FETCH_FAILED` and whose `reason` says what
+went wrong:
 
 | `reason`           | Meaning                                                                                 |
 | ------------------ | --------------------------------------------------------------------------------------- |
