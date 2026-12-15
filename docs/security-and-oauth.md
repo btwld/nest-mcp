@@ -14,6 +14,20 @@ OAuth behavior is different on each side of the protocol:
 
 The MCP server should not become a _general_ Authorization Server — issuing credentials from its own user database, hosting password or social login, or standing in as an identity provider. For new deployments, use a dedicated identity provider. A narrower, explicitly-configured **authorization-server proxy** in front of a real IdP is a supported pattern: it holds the upstream tokens server-side and mints its own audience-scoped access tokens, so the MCP client never receives an upstream credential. `@nest-mcp/auth` provides the building blocks (see "Resource-server protection with @nest-mcp/auth" below). The official v1 Authorization Server helpers remain only in the frozen legacy package.
 
+## Discovery on first connection
+
+When a connector probes a protected route without Bearer credentials, `McpResourceServer`
+answers with an empty HTTP 401 and a Bearer challenge. Configure `resourceMetadataUrl` or
+`metadata.resourceServerUrl` and the minimum `requiredScopes`. A typical response includes
+`WWW-Authenticate: Bearer resource_metadata="https://example.org/.well-known/oauth-protected-resource/mcp", scope="tools:read"`.
+Invalid or expired tokens still receive `invalid_token`. See [RFC 6750 §3.1](https://www.rfc-editor.org/rfc/rfc6750#section-3.1)
+and [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization).
+
+Serve the challenge and public metadata before fetching large datasets or connecting tool
+backends. Test an unauthenticated POST on a cold instance, follow the resource metadata URL,
+then verify that the issuer advertises the intended client registration method. A slow first
+response can prevent automatic detection even when the interactive sign-in flow succeeds.
+
 ## Client-side authentication
 
 `@nest-mcp/client` passes `authProvider` directly to the official Streamable HTTP transport. Supported provider shapes include:

@@ -18,10 +18,53 @@ describe("McpResourceServer", () => {
 			const response = await resourceServer.fetch(new Request("https://api.example.com/mcp"));
 
 			expect(response.status).toBe(401);
-			expect(response.headers.get("www-authenticate")).toContain("invalid_token");
+			expect(response.headers.get("www-authenticate")).toBe('Bearer scope="mcp"');
+			expect(await response.text()).toBe("");
 			expect(fetch).not.toHaveBeenCalled();
 		} finally {
 			await resourceServer.close();
+		}
+	});
+
+	it("distinguishes discovery from rejected credentials and preserves anonymous policy", async () => {
+		const handler = createHandler();
+		const dispatch = vi.spyOn(handler, "fetch");
+		const anonymous = vi.fn(() => undefined);
+		const verifyAccessToken = vi.fn(async (token: string) => ({
+			token,
+			clientId: "test",
+			scopes: ["read", "list"],
+			expiresAt: 1,
+		}));
+		const server = new McpResourceServer(handler, {
+			bearerAuth: {
+				verifier: { verifyAccessToken },
+				resourceMetadataUrl: "https://api.example.com/.well-known/oauth-protected-resource/mcp",
+				requiredScopes: ["read", "list"],
+			},
+			anonymous,
+		});
+		const url = "https://api.example.com/mcp";
+		try {
+			for (const headers of [new Headers(), new Headers({ authorization: "Basic example" })]) {
+				const response = await server.fetch(new Request(url, { method: "POST", headers }));
+				expect(response.status).toBe(401);
+				expect(response.headers.get("www-authenticate")).toBe(
+					'Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp", scope="read list"',
+				);
+				expect(await response.text()).toBe("");
+			}
+			expect(verifyAccessToken).not.toHaveBeenCalled();
+			const expired = await server.fetch(
+				new Request(url, { headers: { authorization: "bearer expired" } }),
+			);
+			expect(expired.status).toBe(401);
+			expect(expired.headers.get("www-authenticate")).toContain('error="invalid_token"');
+			expect(verifyAccessToken).toHaveBeenCalledWith("expired");
+			expect(anonymous).toHaveBeenCalledTimes(3);
+			expect(dispatch).not.toHaveBeenCalled();
+		} finally {
+			await server.close();
 		}
 	});
 

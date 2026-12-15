@@ -77,6 +77,9 @@ describe("McpModule oauth.resource wiring", () => {
 				expect(unauthorized.status).toBe(401);
 				const challenge = unauthorized.headers.get("www-authenticate") ?? "";
 				expect(challenge).toContain("Bearer");
+				expect(challenge).toContain('scope="mcp:invoke"');
+				expect(challenge).not.toContain("error=");
+				expect(await unauthorized.text()).toBe("");
 				// Configured metadata surfaces the RFC 9728 resource-metadata URL in
 				// the challenge so a client can begin its OAuth flow. (Serving the
 				// well-known document at origin root is the dedicated OAuth
