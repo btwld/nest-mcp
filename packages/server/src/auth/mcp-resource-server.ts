@@ -44,6 +44,7 @@ export class McpResourceServer implements McpFetchHandler {
 
 	readonly #handler: McpFetchHandler;
 	readonly #metadata: AuthMetadataOptions | undefined;
+	readonly #discoveryChallenge: string;
 	readonly #authorize: ReturnType<typeof requireBearerAuth>;
 	readonly #anonymous: McpResourceServerOptions["anonymous"];
 
@@ -56,6 +57,13 @@ export class McpResourceServer implements McpFetchHandler {
 			(options.metadata === undefined
 				? undefined
 				: getOAuthProtectedResourceMetadataUrl(options.metadata.resourceServerUrl));
+		const parameters: string[] = [];
+		if (resourceMetadataUrl !== undefined) {
+			parameters.push(`resource_metadata=${JSON.stringify(resourceMetadataUrl)}`);
+		}
+		const scopes = options.bearerAuth.requiredScopes;
+		if (scopes?.length) parameters.push(`scope=${JSON.stringify(scopes.join(" "))}`);
+		this.#discoveryChallenge = parameters.length ? `Bearer ${parameters.join(", ")}` : "Bearer";
 		this.#authorize = requireBearerAuth({
 			...options.bearerAuth,
 			...(resourceMetadataUrl === undefined ? {} : { resourceMetadataUrl }),
@@ -69,7 +77,15 @@ export class McpResourceServer implements McpFetchHandler {
 			this.#metadata === undefined ? undefined : oauthMetadataResponse(request, this.#metadata);
 		if (metadataResponse !== undefined) return metadataResponse;
 
-		const authorization = await this.#authorize(request);
+		// RFC 6750 §3.1: a client discovering how to authenticate has no failed
+		// token to report. Preserve the SDK's errors for actual bearer attempts.
+		const credentials = request.headers.get("authorization") ?? "";
+		const authorization = /^Bearer(?:\s|$)/i.test(credentials)
+			? await this.#authorize(request)
+			: new Response(null, {
+					status: 401,
+					headers: { "WWW-Authenticate": this.#discoveryChallenge },
+				});
 		if (authorization instanceof Response) {
 			if (this.#anonymous === undefined) return authorization;
 			const anonymous = await this.#anonymous(request);
