@@ -2,11 +2,10 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { releasePackage, runAndCapture, waitForAvailableVersion } from "./publish-registry.mjs";
 import { assertFixedGroup, assertFixedVersions } from "./publish-state.mjs";
 
 const expectedRef = "refs/heads/main";
-const registryPropagationAttempts = 60;
-const registryPropagationDelayMs = 5_000;
 
 if (
 	process.env.GITHUB_ACTIONS !== "true" ||
@@ -89,53 +88,33 @@ const publishTag = prereleaseTag ?? "latest";
 // moving to the next package.
 for (const entry of sortForPublishing(workspacePackages)) {
 	const { name, version, publishConfig } = entry.manifest;
-	const state = await registryVersionState(name, version);
-	if (state === "available") {
-		console.log(`Already published: ${name}@${version}`);
-		await recordPublishedVersion(name, version);
-		continue;
-	}
-	if (state === "incomplete") {
-		console.log(`Waiting for npm to finish publishing: ${name}@${version}`);
-		await waitForAvailableVersion(name, version);
-		await recordPublishedVersion(name, version);
-		continue;
-	}
-
-	console.log(`Publishing: ${name}@${version}`);
-	const publishResult = spawnSync(
-		"pnpm",
-		[
-			"publish",
-			"--access",
-			publishConfig?.access ?? changesetConfig.access,
-			"--tag",
-			publishTag,
-			"--no-git-checks",
-			"--json",
-		],
-		{
-			cwd: entry.directory,
-			env: withoutOtp(process.env),
-			stdio: "inherit",
-		},
-	);
-
-	if (publishResult.error) {
-		throw new Error(`Could not publish ${name}@${version}`, {
-			cause: publishResult.error,
-		});
-	}
-	if (publishResult.signal !== null) {
-		throw new Error(`Publishing ${name}@${version} terminated with ${publishResult.signal}`);
-	}
-	if (publishResult.status !== 0) {
-		throw new Error(
-			`Publishing ${name}@${version} exited with status ${publishResult.status ?? "unknown"}`,
-		);
-	}
-
-	await waitForAvailableVersion(name, version);
+	await releasePackage({
+		name,
+		version,
+		readState: registryVersionState,
+		waitForAvailable: (packageName, packageVersion) =>
+			waitForAvailableVersion({
+				name: packageName,
+				version: packageVersion,
+				readState: registryVersionState,
+			}),
+		publish: () =>
+			runAndCapture(
+				"pnpm",
+				[
+					"publish",
+					"--access",
+					publishConfig?.access ?? changesetConfig.access,
+					"--tag",
+					publishTag,
+					"--no-git-checks",
+					"--json",
+				],
+				{ cwd: entry.directory, env: withoutOtp(process.env) },
+			).catch((error) => {
+				throw new Error(`Could not publish ${name}@${version}`, { cause: error });
+			}),
+	});
 	await recordPublishedVersion(name, version);
 }
 
@@ -179,14 +158,6 @@ async function registryVersionState(name, version) {
 		method: "HEAD",
 	});
 	return tarballResponse.ok ? "available" : "incomplete";
-}
-
-async function waitForAvailableVersion(name, version) {
-	for (let attempt = 0; attempt < registryPropagationAttempts; attempt += 1) {
-		if ((await registryVersionState(name, version)) === "available") return;
-		await new Promise((resolveDelay) => setTimeout(resolveDelay, registryPropagationDelayMs));
-	}
-	throw new Error(`${name}@${version} did not become installable within five minutes`);
 }
 
 async function recordPublishedVersion(name, version) {
