@@ -11,12 +11,15 @@ import { McpCapabilitiesService } from "./mcp-capabilities.service.ts";
 import { McpRuntimeService } from "./mcp-runtime.service.ts";
 import { McpOAuthService } from "./oauth/mcp-oauth.service.ts";
 import { McpHandlerExplorer } from "./discovery/mcp-handler.explorer.ts";
+import { McpDynamicHandlerHost, McpHandlerEnhancer } from "./execution/mcp-handler-enhancer.ts";
 import { McpHandlerRegistry } from "./discovery/mcp-handler.registry.ts";
 
 const MCP_PROVIDERS = [
 	McpServerRegistry,
 	McpHandlerRegistry,
 	McpCapabilitiesService,
+	McpDynamicHandlerHost,
+	McpHandlerEnhancer,
 	McpHandlerExplorer,
 	McpRuntimeService,
 	McpOAuthService,

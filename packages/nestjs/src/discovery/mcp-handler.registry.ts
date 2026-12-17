@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { isInputRequiredResult } from "@modelcontextprotocol/server";
 import {
 	composeMcpMiddleware,
 	createMcpAuthorizationMiddleware,
@@ -28,6 +29,13 @@ import type {
 	McpCapabilityVisibilityPolicy,
 	McpDynamicHandlerRegistration,
 } from "../mcp-capability.types.ts";
+import {
+	McpHandlerCall,
+	NO_HANDLER_ARGUMENTS,
+	isServerContext,
+} from "../execution/mcp-handler-call.ts";
+import type { McpHandlerHostArguments } from "../execution/mcp-handler-call.ts";
+import type { McpEnhancedHandler, McpHandlerEnhancer } from "../execution/mcp-handler-enhancer.ts";
 import { McpModuleError } from "../mcp.errors.ts";
 import {
 	MCP_CATALOG_SCHEMAS_TOOL_NAME,
@@ -66,10 +74,20 @@ export type McpDiscoveredHandler = (
 	...arguments_: unknown[]
 ) => MaybePromise<McpHandlerInvocationOutput>;
 
+/** How a decorated provider method runs behind Nest's enhancers. */
+export interface McpHandlerEnhancement {
+	/** The method wrapped in its own and the application's enhancers. Built once, on first use. */
+	readonly enhanced: () => McpEnhancedHandler;
+	/** The enhancers its class and method declare, as `kind Name` labels. */
+	readonly declared: readonly string[];
+}
+
 interface RegisteredHandler {
 	readonly id: symbol;
 	readonly definition: HandlerDefinition;
 	readonly handler: McpDiscoveredHandler;
+	/** Present for decorated provider methods. Live registrations have no method to enhance. */
+	readonly enhancement: McpHandlerEnhancement | undefined;
 	readonly source: string;
 	readonly visibility: boolean | McpCapabilityVisibilityPolicy | undefined;
 }
@@ -81,6 +99,8 @@ interface McpHandlerPipelineOptions {
 	readonly lifecycleObserver?: McpHandlerLifecycleObserver;
 	readonly visibilityTimeoutMs?: number;
 	readonly catalogExposure?: McpCatalogExposureOptions;
+	/** Runs every handler of the server through Nest's enhancers. Absent: plain method calls. */
+	readonly enhancers?: McpHandlerEnhancer;
 }
 
 @Injectable()
@@ -95,8 +115,36 @@ export class McpHandlerRegistry {
 	constructor(private readonly providers: McpProviderRegistry) {}
 
 	/** Adds one discovered handler. Prefer the typed capability methods for live registration. */
-	register(definition: HandlerDefinition, handler: McpDiscoveredHandler, source: string): void {
-		this.#append(definition, handler, source, this.#serverNames !== undefined);
+	register(
+		definition: HandlerDefinition,
+		handler: McpDiscoveredHandler,
+		source: string,
+		enhancement?: McpHandlerEnhancement,
+	): void {
+		this.#append(definition, handler, source, this.#serverNames !== undefined, enhancement);
+	}
+
+	/**
+	 * Builds the enhanced form of every decorated handler of one server, so that an enhancer
+	 * Nest cannot resolve fails the application bootstrap and not the first call.
+	 */
+	prepareEnhancedHandlers(runtimeName: string): void {
+		for (const entry of this.#handlers) {
+			if (!targetsRuntime(entry.definition.options.servers, runtimeName)) continue;
+			entry.enhancement?.enhanced();
+		}
+	}
+
+	/** The decorated handlers of one server that declare Nest enhancers, with what they declare. */
+	declaredEnhancers(
+		runtimeName: string,
+	): readonly { readonly source: string; readonly declared: readonly string[] }[] {
+		return this.#handlers.flatMap((entry) => {
+			const declared = entry.enhancement?.declared ?? [];
+			return declared.length > 0 && targetsRuntime(entry.definition.options.servers, runtimeName)
+				? [{ source: entry.source, declared }]
+				: [];
+		});
 	}
 
 	/** Atomically installs a live tool for future per-request server builds. */
@@ -259,6 +307,7 @@ export class McpHandlerRegistry {
 		handler: McpDiscoveredHandler,
 		source: string,
 		notify: boolean,
+		enhancement?: McpHandlerEnhancement,
 	): RegisteredHandler {
 		this.#assertOpen();
 		const normalizedSource = normalizeSource(source);
@@ -268,6 +317,7 @@ export class McpHandlerRegistry {
 			id: Symbol(normalizedSource),
 			definition: normalizedDefinition,
 			handler,
+			enhancement,
 			source: normalizedSource,
 			visibility: this.#resolveVisibility(normalizedDefinition, normalizedSource),
 		}) satisfies RegisteredHandler;
@@ -816,6 +866,7 @@ function registerCatalogMetaTool(
 			},
 		}),
 		handler: eraseHandler(definition.handler),
+		enhancement: undefined,
 		source,
 		visibility: true,
 	}) satisfies RegisteredHandler;
@@ -875,7 +926,10 @@ async function invokeHandler(
 		McpHandlerInvocationInput,
 		McpHandlerInvocationOutput,
 		McpHandlerOperationContext
-	> = () => entry.handler(...callbackArguments);
+	> = () =>
+		options.enhancers === undefined
+			? entry.handler(...callbackArguments)
+			: invokeEnhanced(entry, callbackArguments, sdkContext, options.enhancers, principal, input);
 	const middleware: McpHandlerMiddleware[] = [];
 	if (options.lifecycleObserver !== undefined) {
 		middleware.push(createMcpLifecycleMiddleware(options.lifecycleObserver));
@@ -885,6 +939,53 @@ async function invokeHandler(
 	}
 	middleware.push(...(options.middleware ?? []));
 	return composeMcpMiddleware(middleware, terminal)(operation);
+}
+
+/**
+ * Runs the handler behind Nest's enhancers. The host arguments are the validated arguments, the
+ * SDK context and the call, whatever the handler's own signature is.
+ */
+async function invokeEnhanced(
+	entry: RegisteredHandler,
+	callbackArguments: readonly unknown[],
+	sdkContext: ServerContext,
+	enhancers: McpHandlerEnhancer,
+	principal: McpServerPrincipal | undefined,
+	input: McpHandlerInvocationInput,
+): Promise<McpHandlerInvocationOutput> {
+	const positional = callbackArguments.slice(0, -1);
+	const uri = input.kind === "resource" ? positional[0] : undefined;
+	const host: McpHandlerHostArguments = [
+		(input.kind === "resource" ? positional[1] : positional[0]) ?? NO_HANDLER_ARGUMENTS,
+		sdkContext,
+		new McpHandlerCall({
+			kind: input.kind,
+			name: input.name,
+			serverName: input.serverName,
+			...(uri instanceof URL ? { uri } : {}),
+			...(principal === undefined ? {} : { principal }),
+		}),
+	];
+	const output =
+		entry.enhancement === undefined
+			? await enhancers.invokeDynamic(host, () => entry.handler(...callbackArguments))
+			: await entry.enhancement.enhanced()(...host);
+	if (isHandlerOutput(input.kind, output)) return output;
+	throw new McpModuleError(
+		"INVALID_HANDLER",
+		`MCP ${input.kind} handler ${input.source} produced a value that is not a ${input.kind} result. Return one from the handler, or map the value in an interceptor or exception filter.`,
+	);
+}
+
+function isHandlerOutput(
+	kind: McpHandlerInvocationInput["kind"],
+	value: unknown,
+): value is McpHandlerInvocationOutput {
+	if (isInputRequiredResult(value)) return true;
+	if (typeof value !== "object" || value === null) return false;
+	if (kind === "tool") return "content" in value && Array.isArray(value.content);
+	if (kind === "resource") return "contents" in value && Array.isArray(value.contents);
+	return "messages" in value && Array.isArray(value.messages);
 }
 
 function snapshotHandlerArguments(values: readonly unknown[]): readonly unknown[] {
@@ -921,20 +1022,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 	if (typeof value !== "object" || value === null) return false;
 	const prototype = Object.getPrototypeOf(value) as unknown;
 	return prototype === Object.prototype || prototype === null;
-}
-
-function isServerContext(value: unknown): value is ServerContext {
-	if (typeof value !== "object" || value === null || !("mcpReq" in value)) return false;
-	const request = value.mcpReq;
-	return (
-		typeof request === "object" &&
-		request !== null &&
-		"id" in request &&
-		"method" in request &&
-		typeof request.method === "string" &&
-		"signal" in request &&
-		request.signal instanceof AbortSignal
-	);
 }
 
 function capability(kind: McpHandlerInvocationInput["kind"]): string {

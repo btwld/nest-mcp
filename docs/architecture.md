@@ -357,7 +357,7 @@ Nest MCP intentionally exposes more than one layer:
 3. **Server-definition middleware** surrounds a complete web-standard HTTP exchange. It does not wrap stdio and should not be the only per-capability authorization layer.
 4. **Nest handler middleware** runs after official request validation and routing, around decorated tool/resource/prompt callbacks on HTTP and stdio. Mandatory `handlerAuthorization` remains ahead of custom handler middleware.
 5. **Framework middleware/adapters** mount the web-standard server handler into Node, Express, Fastify, or another host. They should authenticate and normalize the request before MCP dispatch.
-6. **Nest interceptors and guards** remain application concerns and should not be assumed to run for a separately mounted raw Node handler unless the host explicitly routes through Nest's request pipeline.
+6. **Nest guards, interceptors, pipes and exception filters** run around MCP handlers only on a server that sets `enhancers: true`, innermost, after handler authorization and handler middleware; see [Nest enhancers for MCP handlers](./nest-enhancers.md). They never run for the HTTP exchange of a separately mounted raw Node handler unless the host explicitly routes it through Nest's request pipeline.
 
 Operation-specific client and gateway transform helpers are typed adapters over layer 1. They do
 not create another execution path: cancellation, deadlines, one-shot continuations, and lifecycle
