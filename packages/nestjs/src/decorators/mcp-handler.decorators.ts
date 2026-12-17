@@ -11,6 +11,8 @@ import type {
 	ToolAnnotations,
 	ToolCallback,
 } from "@nest-mcp/server";
+import type { MaybePromise, McpAuthorizationDecision } from "@nest-mcp/core";
+import type { McpServerPrincipal, ServerContext } from "@nest-mcp/server";
 import type { McpCapabilityVisibility } from "../mcp-capability.types.ts";
 import { MCP_HANDLER_METADATA, MCP_TARGETS_METADATA } from "../mcp.tokens.ts";
 
@@ -19,6 +21,24 @@ interface HandlerTarget {
 	readonly servers?: string | readonly string[];
 	/** Discovery visibility. Invocation authorization remains independently mandatory. */
 	readonly visibility?: McpCapabilityVisibility;
+}
+
+/** One tool call, as the tool's `authorize` option sees it before the call runs. */
+export interface McpToolAuthorizationCall<
+	InputSchema extends StandardSchemaWithJSON | undefined = StandardSchemaWithJSON | undefined,
+> {
+	/** The registered name of the tool. */
+	readonly name: string;
+	/** The name of the configured server that received the call. */
+	readonly serverName: string;
+	/** The validated arguments; an empty object for a tool without an input schema. */
+	readonly arguments: InputSchema extends StandardSchemaWithJSON
+		? Parameters<ToolCallback<InputSchema>>[0]
+		: Readonly<Record<string, never>>;
+	/** The token-free principal of the serving unit, after `principalClaims`. */
+	readonly principal: McpServerPrincipal | undefined;
+	/** The SDK request context the handler would receive. */
+	readonly request: ServerContext;
 }
 
 export interface ToolOptions<
@@ -34,6 +54,27 @@ export interface ToolOptions<
 	readonly _meta?: Record<string, unknown>;
 	/** Searchable application labels used only by Nest MCP catalog selectors. */
 	readonly tags?: readonly string[];
+	/**
+	 * Decides whether one call of this tool may run. It runs right after the server's
+	 * `handlerAuthorization` and before handler middleware, Nest enhancers and the handler, with
+	 * the validated arguments. Return `allowMcpOperation()`, `denyMcpOperation()` or, to answer the
+	 * refusal as a tool result the model can read, `denyMcpToolCall()`. It fails closed: a thrown
+	 * error or anything that is not a decision denies the call.
+	 */
+	authorize?(
+		this: void,
+		call: McpToolAuthorizationCall<InputSchema>,
+	): MaybePromise<McpAuthorizationDecision>;
+}
+
+/** Added to the options of `@Tool()` when the method returns a value instead of a tool result. */
+export interface McpToolValueResult {
+	/**
+	 * The method returns any value. Unless an interceptor or an exception filter already made it
+	 * a tool result, it is converted with `toMcpToolResult()`: JSON text, and `structuredContent`
+	 * for an object.
+	 */
+	readonly result: "value";
 }
 
 export interface ResourceOptions<
@@ -81,6 +122,8 @@ export interface ToolHandlerDefinition {
 	readonly options: ToolOptions;
 	/** Present when parameter decorators bind the method's parameters. */
 	readonly parameters?: "decorated";
+	/** Present when the method returns a value to convert into the tool result. */
+	readonly result?: "value";
 }
 
 export interface ResourceHandlerDefinition {
@@ -125,14 +168,27 @@ export type McpDecoratedMethodDecorator<Callback extends (...parameters: never[]
 	TypedMethodDecorator<(...parameters: never[]) => ReturnType<Callback>>;
 
 export function Tool<const InputSchema extends StandardSchemaWithJSON | undefined = undefined>(
+	options: ToolOptions<InputSchema> & McpDecoratedParameters & McpToolValueResult,
+): TypedMethodDecorator<(...parameters: never[]) => unknown>;
+export function Tool<const InputSchema extends StandardSchemaWithJSON | undefined = undefined>(
 	options: ToolOptions<InputSchema> & McpDecoratedParameters,
 ): McpDecoratedMethodDecorator<ToolCallback<InputSchema>>;
 export function Tool<const InputSchema extends StandardSchemaWithJSON | undefined = undefined>(
+	options: ToolOptions<InputSchema> & McpToolValueResult,
+): TypedMethodDecorator<(...parameters: Parameters<ToolCallback<InputSchema>>) => unknown>;
+export function Tool<const InputSchema extends StandardSchemaWithJSON | undefined = undefined>(
 	options: ToolOptions<InputSchema>,
 ): ToolMethodDecorator<InputSchema>;
-export function Tool(options: ToolOptions & Partial<McpDecoratedParameters>): MethodDecorator {
-	const { parameters, ...toolOptions } = options;
-	return metadataDecorator(withParameters(freezeToolDefinition(toolOptions), parameters));
+export function Tool(
+	options: ToolOptions & Partial<McpDecoratedParameters> & Partial<McpToolValueResult>,
+): MethodDecorator {
+	const { parameters, result, ...toolOptions } = options;
+	const definition = withParameters(freezeToolDefinition(toolOptions), parameters);
+	if (result === undefined) return metadataDecorator(definition);
+	if (result !== "value") {
+		throw new TypeError(`MCP tool "${toolOptions.name}" result must be "value" when given.`);
+	}
+	return metadataDecorator(Object.freeze({ ...definition, result }));
 }
 
 export function Resource<const Uri extends string | ResourceTemplate>(

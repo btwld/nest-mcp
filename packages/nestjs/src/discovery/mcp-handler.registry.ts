@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { isInputRequiredResult } from "@modelcontextprotocol/server";
 import {
+	McpAuthorizationError,
 	composeMcpMiddleware,
 	createMcpAuthorizationMiddleware,
 	createMcpLifecycleMiddleware,
@@ -9,6 +10,8 @@ import {
 } from "@nest-mcp/core";
 import type { MaybePromise, McpOperationHandler } from "@nest-mcp/core";
 import type {
+	CallToolResult,
+	InputRequiredResult,
 	McpServer,
 	McpServerBuildContext,
 	McpServerFeature,
@@ -36,6 +39,7 @@ import {
 } from "../execution/mcp-handler-call.ts";
 import type { McpHandlerHostArguments } from "../execution/mcp-handler-call.ts";
 import type { McpEnhancedHandler, McpHandlerEnhancer } from "../execution/mcp-handler-enhancer.ts";
+import { toMcpToolResult, toolCallDenialResult } from "../execution/mcp-tool-result.ts";
 import { McpModuleError } from "../mcp.errors.ts";
 import {
 	MCP_CATALOG_SCHEMAS_TOOL_NAME,
@@ -684,9 +688,19 @@ function freezeDefinition(definition: HandlerDefinition): HandlerDefinition {
 	if (definition.kind === "tool") {
 		const { tags, annotations, icons, _meta: meta, ...sdkOptions } = definition.options;
 		const normalizedTags = normalizeToolTags(tags);
+		if (
+			definition.options.authorize !== undefined &&
+			typeof definition.options.authorize !== "function"
+		) {
+			throw new McpModuleError(
+				"INVALID_OPTIONS",
+				`MCP tool "${definition.options.name}" authorize must be a function.`,
+			);
+		}
 		return Object.freeze({
 			kind: "tool",
 			...parameters,
+			...(definition.result === undefined ? {} : { result: "value" as const }),
 			options: Object.freeze({
 				...sdkOptions,
 				...frozenTargets,
@@ -812,6 +826,7 @@ function registerHandler(
 			servers: _servers,
 			visibility: _visibility,
 			tags: _tags,
+			authorize: _authorize,
 			...config
 		} = entry.definition.options;
 		const registerTool = server.registerTool.bind(server);
@@ -942,33 +957,111 @@ async function invokeHandler(
 		McpHandlerInvocationInput,
 		McpHandlerInvocationOutput,
 		McpHandlerOperationContext
-	> = () =>
-		options.enhancers === undefined
-			? entry.handler(...callbackArguments)
-			: invokeEnhanced(entry, callbackArguments, sdkContext, options.enhancers, principal, input);
+	> = async () => {
+		const enhancers = options.enhancers;
+		const value = returnsValue(entry.definition);
+		if (enhancers === undefined) {
+			// The handler's own return is the result, as it always was: the SDK validates it.
+			const output = await entry.handler(...callbackArguments);
+			return value ? toolResultOf(output) : output;
+		}
+		// Behind enhancers an interceptor or a filter may have replaced the result.
+		const output = await invokeEnhanced(
+			entry,
+			callbackArguments,
+			sdkContext,
+			enhancers,
+			principal,
+			input,
+		);
+		const result = value ? toolResultOf(output) : output;
+		if (isHandlerOutput(input.kind, result)) return result;
+		throw new McpModuleError(
+			"INVALID_HANDLER",
+			`MCP ${input.kind} handler ${input.source} produced a value that is not a ${input.kind} result. Return one from the handler, or map the value in an interceptor or exception filter.`,
+		);
+	};
+	// A denial made with denyMcpToolCall() answers a tool call. The authorization middleware
+	// still throws, so the lifecycle observer records the denial; the answer replaces the error
+	// only here, outside the chain.
+	let denial: CallToolResult | undefined;
+	const answering = (policy: McpHandlerAuthorizationPolicy): McpHandlerAuthorizationPolicy => ({
+		authorize: async (authorized) => {
+			const decision = await policy.authorize(authorized);
+			if (input.kind === "tool") denial = toolCallDenialResult(decision) ?? denial;
+			return decision;
+		},
+	});
 	const middleware: McpHandlerMiddleware[] = [];
 	if (options.lifecycleObserver !== undefined) {
 		middleware.push(createMcpLifecycleMiddleware(options.lifecycleObserver));
 	}
 	if (options.authorization !== undefined) {
-		middleware.push(createMcpAuthorizationMiddleware(options.authorization));
+		middleware.push(createMcpAuthorizationMiddleware(answering(options.authorization)));
+	}
+	const authorize = toolAuthorization(entry.definition, callbackArguments, sdkContext, principal);
+	if (authorize !== undefined) {
+		middleware.push(createMcpAuthorizationMiddleware(answering(authorize)));
 	}
 	middleware.push(...(options.middleware ?? []));
-	return composeMcpMiddleware(middleware, terminal)(operation);
+	try {
+		return await composeMcpMiddleware(middleware, terminal)(operation);
+	} catch (error) {
+		if (
+			denial !== undefined &&
+			error instanceof McpAuthorizationError &&
+			error.failure === "denied"
+		) {
+			return denial;
+		}
+		throw error;
+	}
+}
+
+/** The tool's own `authorize` option as a policy over this call, when the tool has one. */
+function toolAuthorization(
+	definition: HandlerDefinition,
+	callbackArguments: readonly unknown[],
+	sdkContext: ServerContext,
+	principal: McpServerPrincipal | undefined,
+): McpHandlerAuthorizationPolicy | undefined {
+	if (definition.kind !== "tool" || definition.options.authorize === undefined) return undefined;
+	const { name, authorize } = definition.options;
+	return {
+		authorize: (operation) =>
+			authorize(
+				Object.freeze({
+					name,
+					serverName: operation.input.serverName,
+					arguments: callbackArguments.length > 1 ? callbackArguments[0] : NO_HANDLER_ARGUMENTS,
+					principal,
+					request: sdkContext,
+				}),
+			),
+	};
+}
+
+function returnsValue(definition: HandlerDefinition): boolean {
+	return definition.kind === "tool" && definition.result === "value";
+}
+
+/** What a tool that returns a value answers with: the value converted, unless it is a result. */
+function toolResultOf(output: unknown): CallToolResult | InputRequiredResult {
+	return isInputRequiredResult(output) ? output : toMcpToolResult(output);
 }
 
 /**
  * Runs the handler behind Nest's enhancers. The host arguments are the validated arguments, the
  * SDK context and the call, whatever the handler's own signature is.
  */
-async function invokeEnhanced(
+function invokeEnhanced(
 	entry: RegisteredHandler,
 	callbackArguments: readonly unknown[],
 	sdkContext: ServerContext,
 	enhancers: McpHandlerEnhancer,
 	principal: McpServerPrincipal | undefined,
 	input: McpHandlerInvocationInput,
-): Promise<McpHandlerInvocationOutput> {
+): Promise<unknown> {
 	const positional = callbackArguments.slice(0, -1);
 	const uri = input.kind === "resource" ? positional[0] : undefined;
 	const host: McpHandlerHostArguments = [
@@ -982,15 +1075,9 @@ async function invokeEnhanced(
 			...(principal === undefined ? {} : { principal }),
 		}),
 	];
-	const output =
-		entry.enhancement === undefined
-			? await enhancers.invokeDynamic(host, () => entry.handler(...callbackArguments))
-			: await entry.enhancement.enhanced()(...host);
-	if (isHandlerOutput(input.kind, output)) return output;
-	throw new McpModuleError(
-		"INVALID_HANDLER",
-		`MCP ${input.kind} handler ${input.source} produced a value that is not a ${input.kind} result. Return one from the handler, or map the value in an interceptor or exception filter.`,
-	);
+	return entry.enhancement === undefined
+		? enhancers.invokeDynamic(host, () => entry.handler(...callbackArguments))
+		: entry.enhancement.enhanced()(...host);
 }
 
 function isHandlerOutput(
