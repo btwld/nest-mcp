@@ -3,6 +3,7 @@ import type { AuthInfo, McpServerPrincipal, ServerContext } from "@nest-mcp/serv
 import { McpModuleError } from "../mcp.errors.ts";
 import { McpHandlerCall, NO_HANDLER_ARGUMENTS, isServerContext } from "./mcp-handler-call.ts";
 import type { McpHandlerKind } from "./mcp-handler-call.ts";
+import type { McpSession } from "./mcp-parameter.decorators.ts";
 
 /** What `context.getType()` returns while a Nest enhancer runs for an MCP handler. */
 export const MCP_CONTEXT_TYPE = "mcp";
@@ -12,11 +13,6 @@ export const MCP_CONTEXT_TYPE = "mcp";
  * comparison with `"mcp"` type-checks next to `"http"`, `"rpc"` and `"ws"`.
  */
 export type McpContextType = ContextType | typeof MCP_CONTEXT_TYPE;
-
-/** The MCP session of a call. Modern per-request servers have none. */
-export interface McpSession {
-	readonly id: string | undefined;
-}
 
 /**
  * The MCP view of a Nest `ExecutionContext` or `ArgumentsHost`, for guards, interceptors, pipes,

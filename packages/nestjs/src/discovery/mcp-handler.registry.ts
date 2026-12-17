@@ -135,6 +135,17 @@ export class McpHandlerRegistry {
 		}
 	}
 
+	/** The handlers of one server whose parameters are bound by parameter decorators. */
+	handlersWithDecoratedParameters(runtimeName: string): readonly string[] {
+		return this.#handlers
+			.filter(
+				(entry) =>
+					entry.definition.parameters === "decorated" &&
+					targetsRuntime(entry.definition.options.servers, runtimeName),
+			)
+			.map((entry) => entry.source);
+	}
+
 	/** The decorated handlers of one server that declare Nest enhancers, with what they declare. */
 	declaredEnhancers(
 		runtimeName: string,
@@ -668,11 +679,14 @@ function freezeDefinition(definition: HandlerDefinition): HandlerDefinition {
 	}
 	const targets = definition.options.servers;
 	const frozenTargets = targets === undefined ? {} : { servers: normalizeHandlerTargets(targets) };
+	const parameters =
+		definition.parameters === undefined ? {} : { parameters: "decorated" as const };
 	if (definition.kind === "tool") {
 		const { tags, annotations, icons, _meta: meta, ...sdkOptions } = definition.options;
 		const normalizedTags = normalizeToolTags(tags);
 		return Object.freeze({
 			kind: "tool",
+			...parameters,
 			options: Object.freeze({
 				...sdkOptions,
 				...frozenTargets,
@@ -707,11 +721,13 @@ function freezeDefinition(definition: HandlerDefinition): HandlerDefinition {
 	if (definition.kind === "prompt") {
 		return Object.freeze({
 			kind: "prompt",
+			...parameters,
 			options: Object.freeze({ ...definition.options, ...frozenTargets }),
 		});
 	}
 	return Object.freeze({
 		kind: "resource",
+		...parameters,
 		options: Object.freeze({ ...definition.options, ...frozenTargets }),
 	});
 }

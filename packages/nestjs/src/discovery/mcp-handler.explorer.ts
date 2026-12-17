@@ -2,6 +2,7 @@ import { Injectable, Scope } from "@nestjs/common";
 import { DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
 import { McpHandlerEnhancer, declaredEnhancers } from "../execution/mcp-handler-enhancer.ts";
 import type { McpEnhancedHandler, McpHandlerParameter } from "../execution/mcp-handler-enhancer.ts";
+import { decoratedParameters } from "../execution/mcp-parameter.decorators.ts";
 import { McpModuleError } from "../mcp.errors.ts";
 import { MCP_HANDLER_METADATA, MCP_TARGETS_METADATA } from "../mcp.tokens.ts";
 import type { HandlerDefinition } from "../decorators/mcp-handler.decorators.ts";
@@ -71,6 +72,15 @@ export class McpHandlerExplorer {
 					);
 				}
 				const source = `${metatype.name}.${methodName}`;
+				if (
+					definition.parameters === undefined &&
+					decoratedParameters(metatype.prototype, methodName).length > 0
+				) {
+					throw new McpModuleError(
+						"INVALID_HANDLER",
+						`MCP handler ${source} uses MCP parameter decorators. Add parameters: "decorated" to its options.`,
+					);
+				}
 				let enhanced: McpEnhancedHandler | undefined;
 				this.registry.register(
 					withDefaultTargets(definition, classTargets),
@@ -83,7 +93,7 @@ export class McpHandlerExplorer {
 								instance,
 								metatype,
 								methodName,
-								parameters: positionalParameters(definition),
+								parameters: handlerParameters(definition),
 								source,
 							})),
 					}),
@@ -93,8 +103,14 @@ export class McpHandlerExplorer {
 	}
 }
 
-/** The parameters the SDK passes a handler of this definition, in order. */
-function positionalParameters(definition: HandlerDefinition): readonly McpHandlerParameter[] {
+/**
+ * The parameters the SDK passes a handler of this definition, in order, unless parameter
+ * decorators bind them.
+ */
+function handlerParameters(
+	definition: HandlerDefinition,
+): readonly McpHandlerParameter[] | "decorated" {
+	if (definition.parameters === "decorated") return "decorated";
 	if (definition.kind === "tool") {
 		return definition.options.inputSchema === undefined ? ["context"] : ["arguments", "context"];
 	}

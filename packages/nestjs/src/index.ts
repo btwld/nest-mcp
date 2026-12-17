@@ -25,6 +25,8 @@ export type {
 } from "./mcp-catalog-exposure.ts";
 export { Prompt, Resource, Targets, Tool } from "./decorators/mcp-handler.decorators.ts";
 export type {
+	McpDecoratedMethodDecorator,
+	McpDecoratedParameters,
 	PromptMethodDecorator,
 	PromptOptions,
 	ResourceMethodDecorator,
@@ -33,8 +35,16 @@ export type {
 	ToolOptions,
 } from "./decorators/mcp-handler.decorators.ts";
 export { MCP_CONTEXT_TYPE, McpExecutionContext } from "./execution/mcp-execution-context.ts";
-export type { McpContextType, McpSession } from "./execution/mcp-execution-context.ts";
+export type { McpContextType } from "./execution/mcp-execution-context.ts";
 export type { McpHandlerKind } from "./execution/mcp-handler-call.ts";
+export {
+	McpArgs,
+	McpAuthInfo,
+	McpPrincipal,
+	McpRequest,
+	McpSession,
+	McpUri,
+} from "./execution/mcp-parameter.decorators.ts";
 export { McpHttpController, McpHttpControllerFor } from "./mcp-http.controller.ts";
 export type { McpHttpControllerClass } from "./mcp-http.controller.ts";
 export { mcpCorsOptions } from "./mcp-cors.ts";

@@ -294,6 +294,13 @@ export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestro
 					this.enhancer.assertGlobalEnhancersApply(definition.name);
 					this.handlerRegistry.prepareEnhancedHandlers(definition.name);
 				} else {
+					const [decorated] = this.handlerRegistry.handlersWithDecoratedParameters(definition.name);
+					if (decorated !== undefined) {
+						throw new McpModuleError(
+							"INVALID_HANDLER",
+							`MCP handler ${decorated} binds its parameters with decorators, which needs enhancers: true on server "${definition.name}".`,
+						);
+					}
 					for (const { source, declared } of this.handlerRegistry.declaredEnhancers(
 						definition.name,
 					)) {

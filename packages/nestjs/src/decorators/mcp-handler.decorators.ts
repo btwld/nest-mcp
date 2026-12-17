@@ -62,19 +62,39 @@ export interface PromptOptions<
 	readonly _meta?: Record<string, unknown>;
 }
 
+/**
+ * Added to the options of `@Tool()`, `@Resource()` or `@Prompt()` when parameter decorators
+ * bind the method's parameters.
+ */
+export interface McpDecoratedParameters {
+	/**
+	 * Every parameter of the method is bound by a parameter decorator (`@McpArgs()`,
+	 * `@McpPrincipal()`, one made with Nest's `createParamDecorator()`...) instead of the
+	 * positional layout the SDK calls a handler with. Every server the handler targets must set
+	 * `enhancers: true`.
+	 */
+	readonly parameters: "decorated";
+}
+
 export interface ToolHandlerDefinition {
 	readonly kind: "tool";
 	readonly options: ToolOptions;
+	/** Present when parameter decorators bind the method's parameters. */
+	readonly parameters?: "decorated";
 }
 
 export interface ResourceHandlerDefinition {
 	readonly kind: "resource";
 	readonly options: ResourceOptions;
+	/** Present when parameter decorators bind the method's parameters. */
+	readonly parameters?: "decorated";
 }
 
 export interface PromptHandlerDefinition {
 	readonly kind: "prompt";
 	readonly options: PromptOptions;
+	/** Present when parameter decorators bind the method's parameters. */
+	readonly parameters?: "decorated";
 }
 
 export type HandlerDefinition =
@@ -97,22 +117,48 @@ export type ResourceMethodDecorator<Uri extends string | ResourceTemplate> = Typ
 	Uri extends string ? ReadResourceCallback : ReadResourceTemplateCallback
 >;
 
+/**
+ * Checks only what a handler returns: its parameters are bound by parameter decorators, so
+ * their types are the method's own.
+ */
+export type McpDecoratedMethodDecorator<Callback extends (...parameters: never[]) => unknown> =
+	TypedMethodDecorator<(...parameters: never[]) => ReturnType<Callback>>;
+
+export function Tool<const InputSchema extends StandardSchemaWithJSON | undefined = undefined>(
+	options: ToolOptions<InputSchema> & McpDecoratedParameters,
+): McpDecoratedMethodDecorator<ToolCallback<InputSchema>>;
 export function Tool<const InputSchema extends StandardSchemaWithJSON | undefined = undefined>(
 	options: ToolOptions<InputSchema>,
-): ToolMethodDecorator<InputSchema> {
-	return typedMetadataDecorator(freezeToolDefinition(options));
+): ToolMethodDecorator<InputSchema>;
+export function Tool(options: ToolOptions & Partial<McpDecoratedParameters>): MethodDecorator {
+	const { parameters, ...toolOptions } = options;
+	return metadataDecorator(withParameters(freezeToolDefinition(toolOptions), parameters));
 }
 
 export function Resource<const Uri extends string | ResourceTemplate>(
+	options: ResourceOptions<Uri> & McpDecoratedParameters,
+): McpDecoratedMethodDecorator<
+	Uri extends string ? ReadResourceCallback : ReadResourceTemplateCallback
+>;
+export function Resource<const Uri extends string | ResourceTemplate>(
 	options: ResourceOptions<Uri>,
-): ResourceMethodDecorator<Uri> {
-	return typedMetadataDecorator(freezeResourceDefinition(options));
+): ResourceMethodDecorator<Uri>;
+export function Resource(
+	options: ResourceOptions & Partial<McpDecoratedParameters>,
+): MethodDecorator {
+	const { parameters, ...resourceOptions } = options;
+	return metadataDecorator(withParameters(freezeResourceDefinition(resourceOptions), parameters));
 }
 
 export function Prompt<const ArgsSchema extends StandardSchemaWithJSON | undefined = undefined>(
+	options: PromptOptions<ArgsSchema> & McpDecoratedParameters,
+): McpDecoratedMethodDecorator<PromptCallback<ArgsSchema>>;
+export function Prompt<const ArgsSchema extends StandardSchemaWithJSON | undefined = undefined>(
 	options: PromptOptions<ArgsSchema>,
-): PromptMethodDecorator<ArgsSchema> {
-	return typedMetadataDecorator(freezePromptDefinition(options));
+): PromptMethodDecorator<ArgsSchema>;
+export function Prompt(options: PromptOptions & Partial<McpDecoratedParameters>): MethodDecorator {
+	const { parameters, ...promptOptions } = options;
+	return metadataDecorator(withParameters(freezePromptDefinition(promptOptions), parameters));
 }
 
 /** Supplies a default server target for every MCP handler declared by a provider class. */
@@ -121,13 +167,21 @@ export function Targets(...serverNames: readonly [string, ...string[]]): ClassDe
 	return SetMetadata(MCP_TARGETS_METADATA, normalized);
 }
 
-function typedMetadataDecorator<Handler>(
-	definition: HandlerDefinition,
-): TypedMethodDecorator<Handler> {
+function metadataDecorator(definition: HandlerDefinition): MethodDecorator {
 	const decorator = SetMetadata(MCP_HANDLER_METADATA, definition);
 	return (target, propertyKey, descriptor) => {
 		decorator(target, propertyKey, descriptor);
 	};
+}
+
+function withParameters(definition: HandlerDefinition, parameters: unknown): HandlerDefinition {
+	if (parameters === undefined) return definition;
+	if (parameters !== "decorated") {
+		throw new TypeError(
+			`MCP ${definition.kind} "${definition.options.name}" parameters must be "decorated" when given.`,
+		);
+	}
+	return Object.freeze({ ...definition, parameters });
 }
 
 function freezeToolDefinition(options: ToolOptions): ToolHandlerDefinition {
