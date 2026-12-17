@@ -150,8 +150,11 @@ vocabulary: it is not the modern result type and has no v2 runtime API.
 
 `@nest-mcp/server/events` adds the MCP Events extension as a feature: the protocol (parameters,
 cursors, stream notifications and heartbeats, webhook subscription ids, endpoint verification,
-Standard Webhooks signing) is the package's; which events exist, authorization, storage and
-delivery scheduling stay with the application's provider.
+Standard Webhooks signing) is the package's; which events exist, storage and delivery scheduling
+stay with the application's provider. Three optional hooks keep the provider small: `authorize`
+(the caller check, before every request and every read of an open stream), `argumentsSchema`
+(a subscription's arguments, validated before anything else sees them) and `matches` (which
+occurrences of a wider feed belong to one subscription).
 
 ### `@nest-mcp/apps`
 

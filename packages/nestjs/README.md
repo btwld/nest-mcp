@@ -617,6 +617,30 @@ innermost: after `handlerAuthorization` and `handlerMiddleware`, around the hand
 what guards, filters and pipes see, and the limits are in
 [Nest enhancers for MCP handlers](../../docs/nest-enhancers.md).
 
+## Resource subscription authorization
+
+Handler authorization covers tools, resources and prompts. A `subscriptions/listen` request is
+none of them, so a server that publishes per-user resource updates also sets
+`resourceSubscriptionAuthorization` to a provider that decides which URIs a caller may listen to:
+
+```ts
+McpModule.forRoot({
+	collaborators: { providers: [InboxSubscriptionPolicy] },
+	servers: [
+		{
+			name: "inbox",
+			serverInfo: { name: "inbox", version: "1.0.0" },
+			resourceSubscriptionAuthorization: InboxSubscriptionPolicy,
+		},
+	],
+});
+```
+
+The provider implements `McpResourceSubscriptionAuthorizationPolicy`: it receives the URIs, the
+verified token data and the principal, and answers `allowMcpOperation()` or `denyMcpOperation()`.
+A denial answers HTTP 403 before the stream opens. See
+[Security and OAuth](../../docs/security-and-oauth.md#resource-subscriptions).
+
 ## Declarative Nest HTTP routes
 
 Declare `httpRoutes` on `McpModule.forRoot()` or `forRootAsync()` to serve a named runtime without

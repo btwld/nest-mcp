@@ -13,7 +13,12 @@ import {
 	createMcpClientRuntimeUpstream,
 } from "@nest-mcp/gateway";
 import type { McpGatewayPolicy } from "@nest-mcp/gateway";
-import { McpServerRegistry, type McpServerFeature, type McpServerRuntime } from "@nest-mcp/server";
+import {
+	McpServerRegistry,
+	type McpResourceSubscriptionAuthorizationPolicy,
+	type McpServerFeature,
+	type McpServerRuntime,
+} from "@nest-mcp/server";
 import { McpCapabilitiesService } from "./mcp-capabilities.service.ts";
 import type { McpCatalogExposurePolicy } from "./mcp-catalog-exposure.ts";
 import { McpModuleError } from "./mcp.errors.ts";
@@ -134,6 +139,7 @@ export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestro
 					observer: observerToken,
 					onError: errorReporterToken,
 					principalClaims: principalClaimsToken,
+					resourceSubscriptionAuthorization: resourceSubscriptionAuthorizationToken,
 					serverOptions,
 					...serverDefinition
 				} = definition;
@@ -201,6 +207,15 @@ export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestro
 								handlerAuthorizationToken,
 								definition.name,
 								"handler authorization policy",
+								"authorize",
+							);
+				const resourceSubscriptionAuthorization =
+					resourceSubscriptionAuthorizationToken === undefined
+						? undefined
+						: this.#resolveProvider<McpResourceSubscriptionAuthorizationPolicy>(
+								resourceSubscriptionAuthorizationToken,
+								definition.name,
+								"resource subscription authorization policy",
 								"authorize",
 							);
 				const handlerMiddleware = this.#providerTokenList(
@@ -350,6 +365,13 @@ export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestro
 									principalClaimsProvider.resolvePrincipalClaims(authInfo),
 							}),
 					...(middleware.length === 0 ? {} : { middleware }),
+					...(resourceSubscriptionAuthorization === undefined
+						? {}
+						: {
+								resourceSubscriptionAuthorization: {
+									authorize: (operation) => resourceSubscriptionAuthorization.authorize(operation),
+								},
+							}),
 					...(lifecycleObserver === undefined ? {} : { lifecycleObserver }),
 					...(runtimeObserver === undefined
 						? {}

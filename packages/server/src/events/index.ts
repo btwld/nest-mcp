@@ -11,13 +11,19 @@ export {
 	McpEventsNotification,
 } from "./constants.ts";
 export { McpEventsError, mcpEventsErrorCode } from "./errors.ts";
-export { advertiseMcpEvents, attachMcpEvents, createMcpEventsFeature } from "./feature.ts";
+export {
+	advertiseMcpEvents,
+	attachMcpEvents,
+	createMcpEventsFeature,
+	mcpEventMatchesArguments,
+} from "./feature.ts";
 export type { McpEventsOptions } from "./feature.ts";
 export { canonicalJson } from "./params.ts";
 export type {
 	McpEventDeliveryMode,
 	McpEventDescriptor,
 	McpEventOccurrence,
+	McpEventsAuthorizationRequest,
 	McpEventsDeliveryStatus,
 	McpEventsJsonObject,
 	McpEventsProvider,

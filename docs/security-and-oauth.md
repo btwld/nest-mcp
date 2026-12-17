@@ -473,6 +473,73 @@ General transforming middleware remains caller-ordered; place authorization befo
 middleware that may short-circuit. Neither transform layer substitutes for authorization on the
 target server.
 
+### Resource subscriptions
+
+A `subscriptions/listen` request names the resource URIs it wants `notifications/resources/updated`
+for, and the server's event bus delivers an update to every open subscription that names its URI.
+Handler authorization does not see that request: it carries no tool, resource read or prompt.
+A server that publishes per-user or per-tenant resource updates therefore configures
+`resourceSubscriptionAuthorization`:
+
+```ts
+import { Injectable } from "@nestjs/common";
+import {
+	allowMcpOperation,
+	denyMcpOperation,
+	type McpResourceSubscriptionAuthorizationPolicy,
+} from "@nest-mcp/nestjs";
+
+@Injectable()
+export class InboxSubscriptionPolicy implements McpResourceSubscriptionAuthorizationPolicy {
+	authorize: McpResourceSubscriptionAuthorizationPolicy["authorize"] = (operation) => {
+		const { principal } = operation.context;
+		if (principal?.subject === undefined || !principal.scopes.includes("inbox:read")) {
+			return denyMcpOperation("Listening to an inbox needs the inbox:read scope.");
+		}
+		const own = `inbox://${principal.subject}`;
+		return operation.input.uris.every((uri) => uri === own)
+			? allowMcpOperation({ policy: "own-inbox" })
+			: denyMcpOperation("A caller listens to its own inbox only.");
+	};
+}
+
+McpModule.forRoot({
+	collaborators: { providers: [InboxSubscriptionPolicy] },
+	servers: [
+		{
+			name: "inbox",
+			serverInfo: { name: "inbox", version: "1.0.0" },
+			resourceSubscriptionAuthorization: InboxSubscriptionPolicy,
+		},
+	],
+});
+```
+
+The policy runs after server `middleware` and before the stream opens, once per request that
+names at least one URI, with all of them (`operation.input.uris`), the verified token data the
+host passed (`operation.input.authInfo`) and the token-free principal
+(`operation.context.principal`). It fails closed: a denial, a thrown error or a malformed decision
+answers HTTP 403 with JSON-RPC error `-32002` (the code of a resource that does not exist, so a
+refused URI and a missing one look the same), reports a `request:rejected` runtime event, and
+opens nothing. The reason of a denial stays on the server. A policy error also reaches `onError`.
+
+The decision is made when the stream opens. A stream that is already open stays open when the
+caller's access changes; end long-lived streams from server middleware (when the access token
+expires, for example) so the client subscribes again and is asked again.
+
+The policy covers HTTP. Over stdio one client is connected, started by the process that owns the
+server, and `subscriptions/listen` is served inside the SDK. A framework-neutral runtime takes the
+same policy object as `McpServerDefinition.resourceSubscriptionAuthorization`.
+
+### Events
+
+`@nest-mcp/server/events` has its own requests (`events/list`, `events/poll`, `events/stream`,
+`events/subscribe`, `events/unsubscribe`), which do not pass through handler authorization either.
+Its `authorize` option is the one place for the caller check: it runs before the provider for
+every request, and again before each read of an open stream, so a caller whose access is withdrawn
+receives `terminated`. `argumentsSchema` validates a subscription's arguments before anything
+else sees them. See the [server README](../packages/server/README.md#events-extension).
+
 ## Multi-round input and request state
 
 Modern MCP `2026-07-28` represents interactive work with `input_required` results from

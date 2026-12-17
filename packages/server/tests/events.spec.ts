@@ -1,3 +1,4 @@
+import type { StandardSchemaV1 } from "@modelcontextprotocol/server";
 import { describe, expect, it, vi } from "vitest";
 import { McpServerRuntime } from "../src/index.ts";
 import {
@@ -6,12 +7,15 @@ import {
 	createMcpEventsWebhookSecret,
 	MCP_EVENTS_EXTENSION_ID,
 	MCP_EVENTS_SUBSCRIPTION_ID_HEADER,
+	mcpEventMatchesArguments,
 	McpEventsError,
 	mcpEventsSubscriptionId,
 	sendMcpEventsWebhook,
 	signMcpEventsWebhook,
 	verifyMcpEventsWebhook,
+	type McpEventsAuthorizationRequest,
 	type McpEventsFetch,
+	type McpEventsJsonObject,
 	type McpEventsOptions,
 	type McpEventsProvider,
 	type McpEventsSourceOccurrence,
@@ -532,6 +536,214 @@ describe("the Events extension", () => {
 });
 
 /** A registry that applies the lookback once, as the subscribe request asks, and delivers. */
+/** Arguments `{ project }`: a non-empty string, lower-cased, with the default branch added. */
+const projectArguments: StandardSchemaV1<unknown, McpEventsJsonObject> = {
+	"~standard": {
+		version: 1,
+		vendor: "test",
+		validate(value) {
+			const project =
+				typeof value === "object" && value !== null && "project" in value
+					? value.project
+					: undefined;
+			return typeof project === "string" && project !== ""
+				? { value: { project: project.toLowerCase(), branch: "main" } }
+				: { issues: [{ message: "must be a non-empty string", path: ["project"] }] };
+		},
+	},
+};
+
+describe("authorizing, validating and matching subscriptions", () => {
+	it("asks authorize before the provider, with the request and the caller", async () => {
+		const log = new Log();
+		log.add("a");
+		const list = vi.spyOn(log, "list");
+		const read = vi.spyOn(log, "read");
+		const seen: (McpEventsAuthorizationRequest & { principal: string | undefined })[] = [];
+		let allowed = true;
+		const runtime = serve(log, {
+			authorize: (request, context) => {
+				seen.push({ ...request, principal: context.principal });
+				if (!allowed) throw McpEventsError.forbidden("Reading events needs events:read.");
+			},
+		});
+		const poll = { name: "build.finished", arguments: { project: "p" }, cursor: "0" };
+
+		expect((await call(runtime, "events/list")).result?.["events"]).toHaveLength(1);
+		expect((await call(runtime, "events/poll", poll)).result?.["events"]).toHaveLength(1);
+		expect(seen).toEqual([
+			{ method: "events/list", principal: "alice" },
+			{
+				method: "events/poll",
+				name: "build.finished",
+				arguments: { project: "p" },
+				principal: "alice",
+			},
+		]);
+
+		allowed = false;
+		list.mockClear();
+		read.mockClear();
+		expect((await call(runtime, "events/list")).error).toMatchObject({
+			code: -32_024,
+			message: "Reading events needs events:read.",
+		});
+		expect((await call(runtime, "events/poll", poll)).error?.code).toBe(-32_024);
+		expect((await call(runtime, "events/stream", poll)).error?.code).toBe(-32_024);
+		expect(list).not.toHaveBeenCalled();
+		expect(read).not.toHaveBeenCalled();
+	});
+
+	it("ends an open stream with terminated once authorize refuses", async () => {
+		const log = new Log();
+		let allowed = true;
+		const runtime = serve(log, {
+			stream: { minHeartbeatMs: 1 },
+			authorize: () => {
+				if (!allowed) throw McpEventsError.forbidden("Access revoked.");
+			},
+		});
+		const response = await runtime.fetch(
+			rpc("events/stream", { name: "build.finished", cursor: null }),
+		);
+		const next = frames(response);
+		expect(await next()).toMatchObject({ method: "notifications/events/active" });
+
+		allowed = false;
+		log.add("a");
+
+		expect(await next()).toMatchObject({
+			method: "notifications/events/terminated",
+			params: { error: { code: -32_024, message: "Access revoked." } },
+		});
+		expect(await next()).toMatchObject({ result: {} });
+		expect(log.wakers.size).toBe(0);
+	});
+
+	it("validates arguments with the event's schema and passes its output on", async () => {
+		const log = new Log();
+		log.add("a");
+		const read = vi.spyOn(log, "read");
+		const authorized: unknown[] = [];
+		const runtime = serve(log, {
+			argumentsSchema: (name) => (name === "build.finished" ? projectArguments : undefined),
+			authorize: (request) => {
+				authorized.push("arguments" in request ? request.arguments : request.method);
+			},
+		});
+
+		const invalid = await call(runtime, "events/poll", {
+			name: "build.finished",
+			arguments: { project: 7 },
+			cursor: "0",
+		});
+		expect(invalid.error).toEqual({
+			code: -32_602,
+			message: 'Invalid arguments for event "build.finished": project: must be a non-empty string',
+			data: { issues: [{ message: "must be a non-empty string", path: ["project"] }] },
+		});
+		expect(authorized).toEqual([]);
+		expect(read).not.toHaveBeenCalled();
+
+		const valid = await call(runtime, "events/poll", {
+			name: "build.finished",
+			arguments: { project: "Web" },
+			cursor: "0",
+		});
+		expect(valid.result?.["events"]).toHaveLength(1);
+		expect(authorized).toEqual([{ project: "web", branch: "main" }]);
+		expect(read).toHaveBeenCalledWith(
+			expect.objectContaining({ arguments: { project: "web", branch: "main" } }),
+			expect.anything(),
+		);
+
+		// An event without a schema keeps its arguments, and the provider answers for it.
+		const unknown = await call(runtime, "events/poll", {
+			name: "nope",
+			arguments: { anything: true },
+			cursor: null,
+		});
+		expect(unknown.error).toMatchObject({ code: -32_023, data: { kind: "event" } });
+	});
+
+	it("refuses a stream whose arguments are not valid, before it opens", async () => {
+		const runtime = serve(new Log(), { argumentsSchema: () => projectArguments });
+
+		const refused = await call(runtime, "events/stream", { name: "build.finished", cursor: null });
+
+		expect(refused.error?.code).toBe(-32_602);
+	});
+
+	it("leaves out the occurrences that do not match the subscription, keeping the cursors", async () => {
+		const log = new Log();
+		for (const [id, project] of [
+			["a", "web"],
+			["b", "api"],
+			["c", "web"],
+		] as const) {
+			log.add(id);
+			Object.assign(log.occurrences.at(-1)!.data, { project });
+		}
+		const runtime = serve(log, { matches: mcpEventMatchesArguments });
+		const poll = (project: string | undefined, cursor: string) =>
+			call(runtime, "events/poll", {
+				name: "build.finished",
+				arguments: project === undefined ? {} : { project },
+				cursor,
+			});
+
+		const web = await poll("web", "0");
+		expect(web.result).toMatchObject({
+			events: [{ eventId: "a" }, { eventId: "c" }],
+			cursor: "3",
+			hasMore: false,
+		});
+		// Nothing matched, and the cursor still moves past what was read.
+		expect((await poll("docs", "0")).result).toMatchObject({ events: [], cursor: "3" });
+		expect((await poll(undefined, "1")).result).toMatchObject({
+			events: [{ eventId: "b" }, { eventId: "c" }],
+		});
+	});
+
+	it("streams only matching occurrences", async () => {
+		const log = new Log();
+		const runtime = serve(log, {
+			stream: { minHeartbeatMs: 1 },
+			matches: (occurrence, subscription, context) =>
+				context.principal === "alice" && mcpEventMatchesArguments(occurrence, subscription),
+		});
+		const response = await runtime.fetch(
+			rpc("events/stream", { name: "build.finished", arguments: { id: "b" }, cursor: null }),
+		);
+		const next = frames(response);
+		expect(await next()).toMatchObject({ method: "notifications/events/active" });
+
+		log.add("a");
+		log.add("b");
+
+		expect(await next()).toMatchObject({
+			method: "notifications/events/event",
+			params: { eventId: "b" },
+		});
+		await next.cancel();
+	});
+
+	it("compares arguments with occurrence data by JSON value", () => {
+		const occurrence = { data: { orgId: "o-1", labels: ["a", "b"], flow: { id: 1, on: true } } };
+
+		expect(mcpEventMatchesArguments(occurrence, { arguments: {} })).toBe(true);
+		expect(mcpEventMatchesArguments(occurrence, { arguments: { orgId: "o-1" } })).toBe(true);
+		expect(
+			mcpEventMatchesArguments(occurrence, {
+				arguments: { flow: { on: true, id: 1 }, labels: ["a", "b"], skipped: undefined },
+			}),
+		).toBe(true);
+		expect(mcpEventMatchesArguments(occurrence, { arguments: { orgId: "o-2" } })).toBe(false);
+		expect(mcpEventMatchesArguments(occurrence, { arguments: { labels: ["b", "a"] } })).toBe(false);
+		expect(mcpEventMatchesArguments(occurrence, { arguments: { missing: null } })).toBe(false);
+	});
+});
+
 function lookbackRegistry(log: Log) {
 	const requests: McpEventsWebhookSubscribeRequest[] = [];
 	const stored = new Map<string, { cursor: string | null; queue: McpEventsSourceOccurrence[] }>();
@@ -759,6 +971,63 @@ describe("webhook subscriptions", () => {
 			},
 		});
 		expect(answer.error).toMatchObject({ code: -32_027, data: { reason: "connection_refused" } });
+	});
+
+	it("stores validated arguments under the id of the arguments as sent, after authorize", async () => {
+		const log = new Log();
+		const { stored, webhooks } = registry();
+		log.webhooks = webhooks;
+		const endpoint = echoingEndpoint();
+		let allowed = false;
+		const runtime = serve(log, {
+			webhooks: { fetch: endpoint.fetch },
+			argumentsSchema: () => projectArguments,
+			authorize: (request) => {
+				if (!allowed) throw McpEventsError.forbidden(`No ${request.method} for you.`);
+			},
+		});
+		const params = {
+			name: "build.finished",
+			arguments: { project: "Web" },
+			delivery: {
+				mode: "webhook",
+				url: "https://hooks.example/in",
+				secret: createMcpEventsWebhookSecret(),
+			},
+		};
+
+		const refused = await call(runtime, "events/subscribe", params);
+		expect(refused.error).toMatchObject({ code: -32_024, message: "No events/subscribe for you." });
+		expect(endpoint.calls).toHaveLength(0);
+		expect(stored.size).toBe(0);
+
+		allowed = true;
+		const subscribed = await call(runtime, "events/subscribe", params);
+		const id = mcpEventsSubscriptionId({
+			principal: "alice",
+			url: "https://hooks.example/in",
+			name: "build.finished",
+			arguments: { project: "Web" },
+		});
+		expect(subscribed.result?.["id"]).toBe(id);
+		expect(stored.get(id)).toMatchObject({
+			arguments: { project: "web", branch: "main" },
+			canonicalArguments: canonicalJson({ project: "Web" }),
+		});
+
+		const invalid = await call(runtime, "events/unsubscribe", {
+			name: "build.finished",
+			arguments: {},
+			delivery: { url: "https://hooks.example/in" },
+		});
+		expect(invalid.error?.code).toBe(-32_602);
+		const removed = await call(runtime, "events/unsubscribe", {
+			name: "build.finished",
+			arguments: { project: "Web" },
+			delivery: { url: "https://hooks.example/in" },
+		});
+		expect(removed.error).toBeUndefined();
+		expect(stored.size).toBe(0);
 	});
 
 	it("needs a fetch to verify endpoints", () => {
