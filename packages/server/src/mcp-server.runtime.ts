@@ -1,9 +1,11 @@
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import {
+	McpAuthorizationError,
 	composeMcpMiddleware,
 	createMcpLifecycleMiddleware,
 	createMcpOperation,
 	createMcpOperationContext,
+	enforceMcpAuthorization,
 } from "@nest-mcp/core";
 import type { NodeMcpRequestHandler, ToNodeHandlerOptions } from "@modelcontextprotocol/node";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
@@ -38,6 +40,9 @@ import type {
 } from "./mcp-server.types.ts";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 30_000;
+const LISTEN_METHOD = "subscriptions/listen";
+/** JSON-RPC "resource not found": a refused URI and one that does not exist look the same. */
+const RESOURCE_SUBSCRIPTION_DENIED_CODE = -32_002;
 
 /** Owns one named MCP server definition and every HTTP/stdio serving lifecycle. */
 export class McpServerRuntime implements AsyncDisposable {
@@ -86,7 +91,10 @@ export class McpServerRuntime implements AsyncDisposable {
 				),
 			);
 		}
-		this.#requestPipeline = composeMcpMiddleware(middleware, (operation) => {
+		this.#requestPipeline = composeMcpMiddleware(middleware, async (operation) => {
+			this.#assertOpen();
+			const refusal = await this.#refuseResourceSubscriptions(operation);
+			if (refusal !== undefined) return refusal;
 			this.#assertOpen();
 			return this.#handler.fetch(operation.input.request, operation.input.options);
 		});
@@ -292,6 +300,60 @@ export class McpServerRuntime implements AsyncDisposable {
 		throw error;
 	}
 
+	/**
+	 * Asks `resourceSubscriptionAuthorization` about the URIs of a `subscriptions/listen`
+	 * request, and answers the refusal when it does not allow them. The SDK serves a request as
+	 * `subscriptions/listen` only when its `Mcp-Method` header says so and the body agrees, so the
+	 * header selects the requests to look at; a body this cannot read as that request is left to
+	 * the SDK, which refuses it.
+	 */
+	async #refuseResourceSubscriptions(
+		operation: ReturnType<typeof createServerRequestOperation>,
+	): Promise<Response | undefined> {
+		const policy = this.#definition.resourceSubscriptionAuthorization;
+		if (policy === undefined) return undefined;
+		const { request, options } = operation.input;
+		if (request.method !== "POST") return undefined;
+		if (request.headers.get("mcp-method")?.trim() !== LISTEN_METHOD) return undefined;
+		const listen = readListenRequest(
+			options?.parsedBody === undefined
+				? await readJsonBody(request, this.httpSecurity)
+				: options.parsedBody,
+		);
+		if (listen === undefined || listen.uris.length === 0) return undefined;
+		try {
+			await enforceMcpAuthorization(
+				policy,
+				createMcpOperation(
+					{
+						runtimeName: this.name,
+						uris: listen.uris,
+						request,
+						...(options?.authInfo === undefined ? {} : { authInfo: options.authInfo }),
+					},
+					operation.context,
+				),
+			);
+			return undefined;
+		} catch (error) {
+			if (!(error instanceof McpAuthorizationError)) throw error;
+			// A denial is the policy's answer. Anything else is a fault someone has to hear about.
+			if (error.failure !== "denied") this.#reportError(error);
+			this.#observe({ phase: "request:rejected", status: 403 });
+			return Response.json(
+				{
+					jsonrpc: "2.0",
+					id: listen.id,
+					error: {
+						code: RESOURCE_SUBSCRIPTION_DENIED_CODE,
+						message: "The requested resource subscriptions are not available.",
+					},
+				},
+				{ status: 403 },
+			);
+		}
+	}
+
 	async #createRequestOperation(request: Request, options?: McpHandlerRequestOptions) {
 		const principal =
 			options?.authInfo === undefined ? undefined : await this.#resolvePrincipal(options.authInfo);
@@ -451,6 +513,40 @@ async function settleShutdownWithin(
 
 function toError(value: unknown): Error {
 	return value instanceof Error ? value : new Error(String(value));
+}
+
+/** The request's JSON body, read from a copy within the body cap; `undefined` when unreadable. */
+async function readJsonBody(request: Request, policy: McpHttpSecurityPolicy): Promise<unknown> {
+	if (request.bodyUsed) return undefined;
+	try {
+		const copy = await limitMcpRequestBody(request.clone(), policy);
+		if (copy instanceof Response) return undefined;
+		const parsed: unknown = JSON.parse(await copy.text());
+		return parsed;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The id and resource URIs of a `subscriptions/listen` request body, when it is one. */
+function readListenRequest(
+	body: unknown,
+): { readonly id: string | number | null; readonly uris: readonly string[] } | undefined {
+	if (!isRecord(body) || body["method"] !== LISTEN_METHOD) return undefined;
+	const params = body["params"];
+	const notifications = isRecord(params) ? params["notifications"] : undefined;
+	const requested = isRecord(notifications) ? notifications["resourceSubscriptions"] : undefined;
+	const id = body["id"];
+	return {
+		id: typeof id === "string" || typeof id === "number" ? id : null,
+		uris: Array.isArray(requested)
+			? requested.filter((uri): uri is string => typeof uri === "string")
+			: [],
+	};
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function createServerRequestOperation(

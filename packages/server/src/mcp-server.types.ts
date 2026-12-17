@@ -8,6 +8,7 @@ import type {
 	ServerOptions,
 } from "@modelcontextprotocol/server";
 import type {
+	McpAuthorizationPolicy,
 	McpLifecycleObserver,
 	McpOperationContext,
 	McpOperationMiddleware,
@@ -93,6 +94,27 @@ export type McpServerMiddleware = McpOperationMiddleware<
 	McpServerOperationContext
 >;
 
+/** The resource subscriptions one `subscriptions/listen` request asks for. */
+export interface McpResourceSubscriptionInput {
+	/** The name of the server that received the request. */
+	readonly runtimeName: string;
+	/** The resource URIs the client asked to be notified about, as it sent them. Never empty. */
+	readonly uris: readonly string[];
+	/** The HTTP request. Its body may have been read: do not read it again. */
+	readonly request: Request;
+	/** The verified token data the host passed with the request, when there is any. */
+	readonly authInfo?: AuthInfo;
+}
+
+/**
+ * Decides whether one `subscriptions/listen` request may subscribe to the resource URIs it
+ * names. The token-free principal is `operation.context.principal`.
+ */
+export type McpResourceSubscriptionAuthorizationPolicy = McpAuthorizationPolicy<
+	McpResourceSubscriptionInput,
+	McpServerOperationContext
+>;
+
 export interface McpServerDefinition {
 	/** Stable registry name. This may differ from the wire-level server identity. */
 	readonly name: string;
@@ -113,6 +135,17 @@ export interface McpServerDefinition {
 	readonly principalClaims?: McpServerPrincipalClaimsResolver;
 	/** Request middleware shared by modern and legacy HTTP traffic. */
 	readonly middleware?: readonly McpServerMiddleware[];
+	/**
+	 * Authorizes the resource URIs of a `subscriptions/listen` request before its stream opens.
+	 * A resource notification reaches every open subscription that names its URI, so without a
+	 * policy any caller that can reach the server may listen to any URI.
+	 *
+	 * The policy runs after `middleware`, once per request that names at least one URI, with all
+	 * of them. It fails closed: a denial, a thrown error or anything that is not a decision
+	 * answers HTTP 403 with a JSON-RPC error, and no stream opens. It covers HTTP; a stdio
+	 * connection has one client, which the process that started it already trusts.
+	 */
+	readonly resourceSubscriptionAuthorization?: McpResourceSubscriptionAuthorizationPolicy;
 	/** Payload-safe start/success/failure/cancellation signals for each HTTP exchange. */
 	readonly lifecycleObserver?: McpLifecycleObserver<McpServerOperationContext>;
 	/** Server-instance construction lifecycle; use `lifecycleObserver` for request telemetry. */

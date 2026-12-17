@@ -186,6 +186,8 @@ export type {
 	InputRequiredSpec,
 	InputRequiredResult,
 	InputResponseView,
+	McpResourceSubscriptionAuthorizationPolicy,
+	McpResourceSubscriptionInput,
 	McpServerBuildContext,
 	McpServerMiddleware,
 	McpServerPrincipal,

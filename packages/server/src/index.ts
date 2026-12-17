@@ -4,6 +4,8 @@ export { McpServerRegistry } from "./mcp-server.registry.ts";
 export { McpServerRuntime, resolveMcpServerPrincipal } from "./mcp-server.runtime.ts";
 export type {
 	MaybePromise,
+	McpResourceSubscriptionAuthorizationPolicy,
+	McpResourceSubscriptionInput,
 	McpServerBuildContext,
 	McpServerDefinition,
 	McpServerFeature,

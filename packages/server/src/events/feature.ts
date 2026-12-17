@@ -1,5 +1,5 @@
-import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
-import type { McpServerBuildContext, McpServerFeature } from "../mcp-server.types.ts";
+import type { McpServer, ServerContext, StandardSchemaV1 } from "@modelcontextprotocol/server";
+import type { MaybePromise, McpServerBuildContext, McpServerFeature } from "../mcp-server.types.ts";
 import {
 	MCP_EVENTS_DEFAULT_HEARTBEAT_MS,
 	MCP_EVENTS_EXTENSION_ID,
@@ -21,7 +21,11 @@ import {
 import type {
 	McpEventDeliveryMode,
 	McpEventDescriptor,
+	McpEventOccurrence,
+	McpEventsAuthorizationRequest,
+	McpEventsJsonObject,
 	McpEventsProvider,
+	McpEventsReadRequest,
 	McpEventsReadResult,
 	McpEventsRequestContext,
 } from "./types.ts";
@@ -68,6 +72,65 @@ export interface McpEventsOptions {
 	};
 	/** Lowest `nextPollMs` advertised to pollers. Default 1 s. */
 	readonly minPollIntervalMs?: number;
+	/**
+	 * Decides whether the caller may make a request, so that the provider's methods need not
+	 * repeat the check. It runs before the provider for `events/list`, `events/poll`,
+	 * `events/subscribe` and `events/unsubscribe`, and for `events/stream` before the first read
+	 * and before every later one, so a caller whose access is withdrawn stops receiving events:
+	 * the stream ends with `terminated`. Throw to refuse, with `McpEventsError.forbidden()` for
+	 * the extension's code; return to allow.
+	 *
+	 * It sees the arguments after `argumentsSchema` validated them. The provider still decides
+	 * what exists and may refuse on its own.
+	 */
+	readonly authorize?: (
+		request: McpEventsAuthorizationRequest,
+		context: McpEventsRequestContext,
+	) => MaybePromise<void>;
+	/**
+	 * The schema of an event's subscription `arguments`, or `undefined` for an event without one
+	 * (an unknown event included: the provider answers that). The client's arguments are
+	 * validated with it for poll, stream, subscribe and unsubscribe; a failure is the extension's
+	 * `InvalidParams` error and nothing else runs. The provider, the webhook registry, `authorize`
+	 * and `matches` receive the schema's output.
+	 *
+	 * A webhook subscription's id and `canonicalArguments` stay derived from the arguments as the
+	 * client sent them, so changing a schema's defaults does not rename stored subscriptions.
+	 */
+	readonly argumentsSchema?: (
+		name: string,
+		context: McpEventsRequestContext,
+	) => MaybePromise<StandardSchemaV1<unknown, McpEventsJsonObject> | undefined>;
+	/**
+	 * Whether an occurrence the provider read belongs to a subscription with these arguments.
+	 * Occurrences it rejects are left out of `events/poll` and `events/stream`; cursors are the
+	 * provider's and do not change, so a rejected occurrence is not read again. Use it when the
+	 * provider reads a feed that is wider than one subscription;
+	 * {@link mcpEventMatchesArguments} is the usual comparison. Webhook deliveries are the host's:
+	 * apply the same function there.
+	 */
+	readonly matches?: (
+		occurrence: McpEventOccurrence,
+		subscription: Pick<McpEventsReadRequest, "name" | "arguments">,
+		context: McpEventsRequestContext,
+	) => MaybePromise<boolean>;
+}
+
+/**
+ * Whether an occurrence's `data` has, for every argument a subscription gave, a field of the same
+ * name with an equal JSON value. Arguments that are `undefined` are not compared, and a
+ * subscription without arguments matches every occurrence.
+ */
+export function mcpEventMatchesArguments(
+	occurrence: Pick<McpEventOccurrence, "data">,
+	subscription: { readonly arguments: McpEventsJsonObject },
+): boolean {
+	for (const [key, expected] of Object.entries(subscription.arguments)) {
+		if (expected === undefined) continue;
+		if (!Object.hasOwn(occurrence.data, key)) return false;
+		if (canonicalJson(occurrence.data[key]) !== canonicalJson(expected)) return false;
+	}
+	return true;
 }
 
 const DEFAULT_MIN_HEARTBEAT_MS = 5_000;
@@ -114,6 +177,17 @@ export function attachMcpEvents(
 		principal: options.principal?.(build, request) ?? build.principal?.subject,
 	});
 	const modes = supportedModes(provider);
+	/** Validates the arguments, then asks `authorize`: what every request about one event does. */
+	const admit = async (
+		method: Exclude<McpEventsAuthorizationRequest["method"], typeof McpEventsMethod.List>,
+		name: string,
+		raw: McpEventsJsonObject,
+		events: McpEventsRequestContext,
+	): Promise<McpEventsJsonObject> => {
+		const validated = await validateArguments(options, name, raw, events);
+		await options.authorize?.({ method, name, arguments: validated }, events);
+		return validated;
+	};
 
 	for (const method of Object.values(McpEventsMethod)) {
 		if (
@@ -129,12 +203,17 @@ export function attachMcpEvents(
 		McpEventsMethod.List,
 		{ params: McpEventsListParamsSchema },
 		async (params, request) => {
-			const page = await provider.list(params, context(request));
-			const events = page.events.flatMap((descriptor) => {
+			const events = context(request);
+			await options.authorize?.({ method: McpEventsMethod.List }, events);
+			const page = await provider.list(params, events);
+			const descriptors = page.events.flatMap((descriptor) => {
 				const delivery = descriptor.delivery.filter((mode) => modes.has(mode));
 				return delivery.length === 0 ? [] : [{ ...descriptor, delivery }];
 			}) satisfies McpEventDescriptor[];
-			return { events, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) };
+			return {
+				events: descriptors,
+				...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+			};
 		},
 	);
 
@@ -142,7 +221,17 @@ export function attachMcpEvents(
 		McpEventsMethod.Poll,
 		{ params: McpEventsPollParamsSchema },
 		async (params, request) => {
-			const result = await provider.read(params, context(request));
+			const events = context(request);
+			const subscription = {
+				name: params.name,
+				arguments: await admit(McpEventsMethod.Poll, params.name, params.arguments, events),
+			};
+			const result = await matching(
+				options,
+				subscription,
+				events,
+				await provider.read({ ...params, ...subscription }, events),
+			);
 			return {
 				events: result.events.map(({ cursor: _cursor, ...occurrence }) => occurrence),
 				cursor: result.cursor,
@@ -159,7 +248,11 @@ export function attachMcpEvents(
 	server.setRequestHandler(
 		McpEventsMethod.Stream,
 		{ params: McpEventsStreamParamsSchema },
-		(params, request) => serveStream(params, request, context(request), options),
+		async (params, request) => {
+			const events = context(request);
+			const validated = await validateArguments(options, params.name, params.arguments, events);
+			return serveStream({ ...params, arguments: validated }, request, events, options);
+		},
 	);
 
 	const webhooks = provider.webhooks;
@@ -192,6 +285,12 @@ export function attachMcpEvents(
 			{ params: McpEventsSubscribeParamsSchema },
 			async (params, request) => {
 				const events = context(request);
+				const validated = await admit(
+					McpEventsMethod.Subscribe,
+					params.name,
+					params.arguments,
+					events,
+				);
 				const principal = requirePrincipal(events);
 				const url = admitUrl(params.delivery.url);
 				if (parseMcpEventsWebhookSecret(params.delivery.secret) === undefined) {
@@ -229,7 +328,7 @@ export function attachMcpEvents(
 						id,
 						principal,
 						name: params.name,
-						arguments: params.arguments,
+						arguments: validated,
 						canonicalArguments: canonicalJson(params.arguments),
 						url,
 						secret: params.delivery.secret,
@@ -255,6 +354,12 @@ export function attachMcpEvents(
 			{ params: McpEventsUnsubscribeParamsSchema },
 			async (params, request) => {
 				const events = context(request);
+				const validated = await admit(
+					McpEventsMethod.Unsubscribe,
+					params.name,
+					params.arguments,
+					events,
+				);
 				const principal = requirePrincipal(events);
 				const url = admitUrl(params.delivery.url);
 				const id = mcpEventsSubscriptionId({
@@ -264,7 +369,7 @@ export function attachMcpEvents(
 					arguments: params.arguments,
 				});
 				const removed = await webhooks.unsubscribe(
-					{ id, principal, name: params.name, arguments: params.arguments, url },
+					{ id, principal, name: params.name, arguments: validated, url },
 					events,
 				);
 				if (!removed) throw McpEventsError.notFound("subscription", "No such subscription.");
@@ -274,6 +379,55 @@ export function attachMcpEvents(
 	}
 
 	advertiseMcpEvents(mcp);
+}
+
+/** The arguments as the event's schema gives them, or as sent when the event has no schema. */
+async function validateArguments(
+	options: McpEventsOptions,
+	name: string,
+	raw: McpEventsJsonObject,
+	events: McpEventsRequestContext,
+): Promise<McpEventsJsonObject> {
+	const schema = await options.argumentsSchema?.(name, events);
+	if (schema === undefined) return raw;
+	const result = await schema["~standard"].validate(raw);
+	if (result.issues !== undefined) {
+		const issues = result.issues.map((issue) => ({
+			message: issue.message,
+			path: (issue.path ?? []).map((segment) =>
+				typeof segment === "object" ? String(segment.key) : String(segment),
+			),
+		}));
+		const summary = issues
+			.map((issue) =>
+				issue.path.length === 0 ? issue.message : `${issue.path.join(".")}: ${issue.message}`,
+			)
+			.join("; ");
+		throw McpEventsError.invalidParams(`Invalid arguments for event "${name}": ${summary}`, {
+			issues,
+		});
+	}
+	const value: unknown = result.value;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new TypeError(`The arguments schema of event "${name}" must produce an object.`);
+	}
+	return { ...value };
+}
+
+/** The read without the occurrences `matches` rejects. Cursors and flags are the provider's. */
+async function matching(
+	options: McpEventsOptions,
+	subscription: Pick<McpEventsReadRequest, "name" | "arguments">,
+	events: McpEventsRequestContext,
+	result: McpEventsReadResult,
+): Promise<McpEventsReadResult> {
+	const { matches } = options;
+	if (matches === undefined || result.events.length === 0) return result;
+	const kept = [];
+	for (const occurrence of result.events) {
+		if (await matches(occurrence, subscription, events)) kept.push(occurrence);
+	}
+	return kept.length === result.events.length ? result : { ...result, events: kept };
 }
 
 function supportedModes(provider: McpEventsProvider): ReadonlySet<McpEventDeliveryMode> {
@@ -306,11 +460,19 @@ async function serveStream(
 	);
 	const batch = settings.batchSize ?? DEFAULT_BATCH;
 	const subject = { name: params.name, arguments: params.arguments };
-	const read = (cursor: string | null, maxAgeMs?: number) =>
-		provider.read(
-			{ ...subject, cursor, maxEvents: batch, ...(maxAgeMs === undefined ? {} : { maxAgeMs }) },
+	// Every read asks `authorize` again: access withdrawn while the stream is open ends it.
+	const read = async (cursor: string | null, maxAgeMs?: number) => {
+		await options.authorize?.({ method: McpEventsMethod.Stream, ...subject }, events);
+		return matching(
+			options,
+			subject,
 			events,
+			await provider.read(
+				{ ...subject, cursor, maxEvents: batch, ...(maxAgeMs === undefined ? {} : { maxAgeMs }) },
+				events,
+			),
 		);
+	};
 
 	// The first read validates the subscription: a refusal is the request's JSON-RPC error.
 	let result: McpEventsReadResult = await read(params.cursor, params.maxAgeMs);

@@ -1,6 +1,6 @@
 import type { ServerContext } from "@modelcontextprotocol/server";
 import type { MaybePromise, McpServerBuildContext } from "../mcp-server.types.ts";
-import type { MCP_EVENTS_DELIVERY_MODES } from "./constants.ts";
+import type { MCP_EVENTS_DELIVERY_MODES, McpEventsMethod } from "./constants.ts";
 
 /** A JSON object value. */
 export type McpEventsJsonObject = { readonly [key: string]: unknown };
@@ -92,6 +92,22 @@ export interface McpEventsRequestContext {
 	 */
 	readonly principal: string | undefined;
 }
+
+/**
+ * One Events request, as the `authorize` option sees it before the provider does: `events/list`,
+ * or a request about one event with the arguments the client subscribed with (validated, when
+ * `argumentsSchema` has a schema for the event).
+ */
+export type McpEventsAuthorizationRequest =
+	| { readonly method: typeof McpEventsMethod.List }
+	| {
+			readonly method: Exclude<
+				(typeof McpEventsMethod)[keyof typeof McpEventsMethod],
+				typeof McpEventsMethod.List
+			>;
+			readonly name: string;
+			readonly arguments: McpEventsJsonObject;
+	  };
 
 /** A webhook subscription as the extension derived it, for a registry to store. */
 export interface McpEventsWebhookSubscribeRequest {

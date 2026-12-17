@@ -10,6 +10,7 @@ import type {
 	CallToolResult,
 	GetPromptResult,
 	InputRequiredResult,
+	McpResourceSubscriptionAuthorizationPolicy,
 	McpServer,
 	McpServerBuildContext,
 	McpServerDefinition,
@@ -191,6 +192,7 @@ export interface McpNestServerDefinition extends Omit<
 	| "observer"
 	| "onError"
 	| "principalClaims"
+	| "resourceSubscriptionAuthorization"
 	| "serverOptions"
 > {
 	readonly serverOptions?: McpNestServerOptions;
@@ -206,6 +208,12 @@ export interface McpNestServerDefinition extends Omit<
 	readonly onError?: McpProviderToken<McpServerErrorReporter>;
 	/** Runs before custom handler middleware and cannot be bypassed by short-circuit middleware. */
 	readonly handlerAuthorization?: McpProviderToken<McpHandlerAuthorizationPolicy>;
+	/**
+	 * Injectable policy for the resource URIs of a `subscriptions/listen` request, asked before
+	 * the stream opens. Without one, any caller that reaches the server may listen to any URI.
+	 * It fails closed: a denial or an error answers HTTP 403 and opens nothing.
+	 */
+	readonly resourceSubscriptionAuthorization?: McpProviderToken<McpResourceSubscriptionAuthorizationPolicy>;
 	readonly handlerMiddleware?: readonly McpProviderToken<McpHandlerMiddlewareProvider>[];
 	/** Payload-free lifecycle events for validated tool/resource/prompt invocations. */
 	readonly handlerLifecycleObserver?: McpProviderToken<McpHandlerLifecycleObserver>;

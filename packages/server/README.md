@@ -82,6 +82,32 @@ status. `@nest-mcp/server/security` also exports the building blocks (`resolveMc
 outer hardened facade owns the posture for requests it admits, and the runtime's inner gate defers
 to it.
 
+## Resource subscriptions
+
+`subscriptions/listen` lets a client name resource URIs to be notified about, and
+`runtime.notify.resourceUpdated(uri)` reaches every open subscription that names the URI. Set
+`resourceSubscriptionAuthorization` to decide which URIs a caller may listen to:
+
+```ts
+import { allowMcpOperation, denyMcpOperation } from "@nest-mcp/core";
+
+const runtime = new McpServerRuntime({
+	name: "inbox",
+	serverInfo: { name: "inbox", version: "1.0.0" },
+	resourceSubscriptionAuthorization: {
+		authorize: ({ input, context }) =>
+			input.uris.every((uri) => uri === `inbox://${context.principal?.subject}`)
+				? allowMcpOperation()
+				: denyMcpOperation("A caller listens to its own inbox only."),
+	},
+});
+```
+
+The policy runs after `middleware`, before the stream opens, for every HTTP
+`subscriptions/listen` that names at least one URI. A denial, a thrown error or a malformed
+decision answers HTTP 403 with a JSON-RPC error and opens nothing. Without a policy every listen
+is served. See [Security and OAuth](../../docs/security-and-oauth.md#resource-subscriptions).
+
 ## Multi-round input
 
 The package re-exports the official v2 `inputRequired`, `acceptedContent`, and `inputResponse`
@@ -220,7 +246,11 @@ your provider says which events exist, who may read them, and where occurrences 
 
 ```ts
 import { McpServerRuntime } from "@nest-mcp/server";
-import { createMcpEventsFeature, McpEventsError } from "@nest-mcp/server/events";
+import {
+	createMcpEventsFeature,
+	mcpEventMatchesArguments,
+	McpEventsError,
+} from "@nest-mcp/server/events";
 import { createSsrfGuardedFetch } from "@nest-mcp/auth";
 
 const runtime = new McpServerRuntime({
@@ -241,14 +271,36 @@ const runtime = new McpServerRuntime({
 				webhooks: subscriptionStore, // optional: enables events/subscribe
 			},
 			webhooks: { fetch: createSsrfGuardedFetch() },
+			// Optional: the caller check, the arguments' schema and the subscription filter.
+			authorize: (_request, ctx) => {
+				if (!ctx.build.principal?.scopes.includes("events:read")) {
+					throw McpEventsError.forbidden("Reading events needs the events:read scope.");
+				}
+			},
+			argumentsSchema: (name) => (name === "build.finished" ? buildFinishedArguments : undefined),
+			matches: mcpEventMatchesArguments,
 		}),
 	],
 });
 ```
 
-- **Authorization** is the provider's: every method gets the request context and the principal
-  (the serving unit's verified subject unless `principal` says otherwise) and throws
-  `McpEventsError.forbidden(…)`, `.notFound("event", …)` or `.invalidParams(…)` to refuse.
+- **Authorization** starts with the `authorize` option, when there is one: it runs before the
+  provider for every request, with the method and, for a request about one event, its name and
+  arguments, plus the request context and the principal (the serving unit's verified subject
+  unless `principal` says otherwise). Throw `McpEventsError.forbidden(…)` to refuse. For a stream
+  it runs again before each later read, so a caller whose access is withdrawn receives
+  `terminated`. The provider's methods get the same context and still decide what exists:
+  they throw `.notFound("event", …)`, `.forbidden(…)` or `.invalidParams(…)` to refuse.
+- **Arguments**: `argumentsSchema(name, context)` answers the Standard Schema (a Zod object, for
+  example) of an event's subscription arguments. The client's arguments are validated with it
+  before `authorize` and the provider run; a failure is `InvalidParams` with the issues in
+  `data.issues`. Everything downstream receives the schema's output. A webhook subscription's
+  id stays derived from the arguments as the client sent them.
+- **Matching**: when the provider reads a feed wider than one subscription, `matches(occurrence,
+subscription, context)` says which occurrences belong to it; the rest are left out of polls
+  and streams, and cursors still advance past them. `mcpEventMatchesArguments` compares each
+  argument with the field of the same name in the occurrence's `data`. Webhook deliveries are
+  yours to schedule, so apply the same function there.
 - **Poll** strips per-occurrence cursors from the result and never advertises a `nextPollMs`
   below `minPollIntervalMs` (1 s).
 - **Stream** answers over the request's SSE response: `notifications/events/active` first, then
