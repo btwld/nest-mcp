@@ -128,12 +128,13 @@ For one call, outermost first:
 
 1. `handlerLifecycleObserver`
 2. `handlerAuthorization`
-3. `handlerMiddleware`
-4. Guards: global, class, method
-5. Interceptors: global, class, method
-6. Pipes: global, class, method
-7. The handler
-8. Exception filters, for an error thrown from step 4 onwards: method, class, global
+3. The tool's own `authorize` option
+4. `handlerMiddleware`
+5. Guards: global, class, method
+6. Interceptors: global, class, method
+7. Pipes: global, class, method
+8. The handler
+9. Exception filters, for an error thrown from step 5 onwards: method, class, global
 
 Handler authorization and handler middleware stay ahead of Nest's enhancers, so a guard never
 runs for a call the server's authorization policy denied.
@@ -269,6 +270,39 @@ With the option, TypeScript checks only what the method returns; the parameter t
 method's own, as with any Nest parameter decorator. The decorated arguments were validated by the
 handler's schema, so `@McpArgs() input: z.output<typeof schema>` is accurate; a single argument's
 declared type is your statement, which a pipe can enforce.
+
+## Tool results
+
+A tool method normally returns a tool result. Two things let it return something else.
+
+**An interceptor or an exception filter may produce the result.** Whatever leaves Nest's pipeline
+is what the client receives, so an interceptor can wrap or replace the handler's return, and a
+filter can answer for an error (see [Exception filters](#exception-filters)).
+
+**`result: "value"` lets the method return any value.** TypeScript then accepts any return type,
+and the value that leaves the pipeline is converted with `toMcpToolResult()` unless it already is
+a tool result:
+
+```ts
+@Injectable()
+export class OrderTools {
+	constructor(private readonly orders: OrderService) {}
+
+	@Tool({ name: "orders.get", inputSchema: getOrderInput, result: "value" })
+	get({ orderId }: z.output<typeof getOrderInput>) {
+		return this.orders.get(orderId);
+	}
+}
+```
+
+`toMcpToolResult(value)` gives an object as its JSON in one text block plus `structuredContent`,
+any other JSON value as text only, a string as it is, and `undefined` as a result without content.
+The option does not need `enhancers: true`; with enhancers, interceptors see the value the method
+returned and may change it before it is converted. A live registration has no option to set: its
+handler calls `toMcpToolResult()` itself.
+
+To refuse a call with a tool result rather than run it, see `authorize` and `denyMcpToolCall()`
+in the [package README](../packages/nestjs/README.md#per-tool-authorization).
 
 ## Handlers without a provider method
 

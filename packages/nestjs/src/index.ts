@@ -27,6 +27,8 @@ export { Prompt, Resource, Targets, Tool } from "./decorators/mcp-handler.decora
 export type {
 	McpDecoratedMethodDecorator,
 	McpDecoratedParameters,
+	McpToolAuthorizationCall,
+	McpToolValueResult,
 	PromptMethodDecorator,
 	PromptOptions,
 	ResourceMethodDecorator,
@@ -157,6 +159,8 @@ export type {
 	McpRequestStateVerifier,
 } from "./server/mcp-server.types.ts";
 
+export { denyMcpToolCall, toMcpToolResult } from "./execution/mcp-tool-result.ts";
+export type { McpToolCallDenial } from "./execution/mcp-tool-result.ts";
 export { allowMcpOperation, denyMcpOperation } from "@nest-mcp/core";
 export type { McpAuthorizationDecision } from "@nest-mcp/core";
 

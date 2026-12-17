@@ -435,8 +435,16 @@ The execution order is:
 
 1. `handlerLifecycleObserver` starts the payload-free operation event.
 2. `handlerAuthorization` makes the mandatory allow/deny decision.
-3. `handlerMiddleware` applies application deadlines, concurrency, audit, and other policy.
-4. The decorated provider callback runs.
+3. A tool's own `authorize` option, when it has one, decides that call from its validated
+   arguments.
+4. `handlerMiddleware` applies application deadlines, concurrency, audit, and other policy.
+5. Nest guards, interceptors and pipes run on a server with `enhancers: true`.
+6. The decorated provider callback runs.
+
+A denial from step 2 or 3 is answered with the fixed authorization error, and its reason stays on
+the server. To answer a refused tool call with a tool result the model can read (`isError: true`
+and your content), return `denyMcpToolCall()` instead of `denyMcpOperation()`; lifecycle observers
+record a denial either way.
 
 Custom handler middleware cannot short-circuit around `handlerAuthorization`. The same callback pipeline runs for HTTP and stdio, so it is the correct per-tool/resource/prompt authorization seam. Stdio does not create an OAuth principal automatically; authenticate and isolate the process boundary or provide an application identity policy appropriate to that transport.
 

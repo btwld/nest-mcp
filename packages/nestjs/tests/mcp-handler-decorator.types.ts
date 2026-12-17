@@ -10,13 +10,18 @@ import {
 	Prompt,
 	Resource,
 	Tool,
+	allowMcpOperation,
 	createMcpHandlerPassthroughMiddleware,
+	denyMcpToolCall,
 } from "../src/index.ts";
 import type {
 	AuthInfo,
 	McpDecoratedMethodDecorator,
 	McpDecoratedParameters,
 	McpHandlerInvocationInput,
+	McpToolAuthorizationCall,
+	McpToolCallDenial,
+	McpToolValueResult,
 	McpHandlerInvocationOutputFor,
 	PromptMethodDecorator,
 	PromptOptions,
@@ -157,4 +162,54 @@ export type DecoratedParameterApi = [
 	typeof DecoratedParameterHandlers,
 	McpDecoratedParameters,
 	McpDecoratedMethodDecorator<() => ReadResourceResult>,
+];
+
+/** A tool that returns a value keeps its parameter typing and may return anything. */
+class ValueResultHandlers {
+	@Tool({ name: "value-greet", inputSchema, result: "value" })
+	greet({ name }: { name: string }) {
+		return { greeting: name };
+	}
+
+	@Tool({ name: "value-decorated", inputSchema, parameters: "decorated", result: "value" })
+	decorated(@McpArgs("name") name: string) {
+		return name.length;
+	}
+
+	// @ts-expect-error A value result keeps the positional parameter types.
+	@Tool({ name: "value-wrong-parameters", inputSchema, result: "value" })
+	wrongParameters(input: { name: number }) {
+		return input.name;
+	}
+
+	// @ts-expect-error Without the option a tool returns a tool result.
+	@Tool({ name: "plain-value", inputSchema })
+	plain({ name }: { name: string }) {
+		return { greeting: name };
+	}
+}
+
+/** A tool's authorize option sees the validated arguments with the schema's output type. */
+Tool({
+	name: "authorized",
+	inputSchema,
+	authorize: (call) => {
+		const name: string = call.arguments.name;
+		return name === call.principal?.subject ? allowMcpOperation() : denyMcpToolCall("Not yours.");
+	},
+});
+
+const unschematizedCall: McpToolAuthorizationCall<undefined>["arguments"] = {};
+
+// @ts-expect-error The option returns an authorization decision, not a boolean.
+Tool({ name: "boolean-authorize", authorize: () => true });
+
+// @ts-expect-error The only value of the option is "value".
+Tool({ name: "json-result", result: "json" });
+
+export type ToolResultApi = [
+	typeof ValueResultHandlers,
+	typeof unschematizedCall,
+	McpToolValueResult,
+	McpToolCallDenial,
 ];

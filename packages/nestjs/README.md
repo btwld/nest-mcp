@@ -512,8 +512,10 @@ official server context. The pipeline runs in this order:
 1. `handlerLifecycleObserver` surrounds the complete invocation and records denials.
 2. `handlerAuthorization` runs before all custom handler middleware and cannot be bypassed by a
    short-circuiting middleware.
-3. `handlerMiddleware` applies application policy.
-4. The decorated provider method runs.
+3. A tool's own `authorize` option, when it has one.
+4. `handlerMiddleware` applies application policy.
+5. Nest guards, interceptors and pipes, on a server with `enhancers: true`.
+6. The decorated provider method runs.
 
 Transforming handler middleware is typed to the official tool, prompt, and resource result union.
 For logging, tracing, and other concerns that must preserve the exact downstream result, use
@@ -527,6 +529,43 @@ A server's injectable `middleware` providers are intentionally different: they s
 HTTP exchange before official dispatch and do not run for stdio. Use them for exchange-level
 concerns, not as the sole authorization seam for individual capabilities. A raw Node handler
 mounted beside Nest routes also does not automatically execute Nest guards or interceptors.
+
+### Per-tool authorization
+
+A tool can carry its own authorization step, on `@Tool()` and on a live registration alike:
+
+```ts
+import { allowMcpOperation, denyMcpToolCall, toMcpToolResult } from "@nest-mcp/nestjs";
+
+capabilities.registerTool(
+	{
+		name: "github_create_comment",
+		inputSchema: commentInput,
+		authorize: async ({ arguments: input, principal }) =>
+			(await permissions.mayComment(principal?.subject, input.orgId))
+				? allowMcpOperation()
+				: denyMcpToolCall(`403 (action_forbidden): no access to ${input.orgId}.`),
+	},
+	async (input) => toMcpToolResult(await comments.create(input)),
+);
+```
+
+`authorize` receives the tool's name, the server's name, the validated arguments, the principal
+and the SDK request context. It runs right after `handlerAuthorization` and before handler
+middleware, Nest enhancers and the handler, so anything the handler does (asking the user to
+approve a write, for example) happens only for a call that is allowed. It fails closed: a thrown
+error or a value that is not a decision denies the call.
+
+A denial has two forms:
+
+- `denyMcpOperation(reason)` answers with the fixed authorization error, as a server-wide denial
+  does. The reason goes to lifecycle observers, not to the client.
+- `denyMcpToolCall(answer)` answers the call with a tool result (`isError: true`) the model can
+  read: pass the text, or a result with content blocks and `structuredContent`. Lifecycle observers
+  still record the denial.
+
+The server's `handlerAuthorization` policy may return `denyMcpToolCall()` too; for a resource or a
+prompt it is an ordinary denial.
 
 ## Nest guards, interceptors, pipes and filters
 
