@@ -1,7 +1,21 @@
 import { fromJsonSchema } from "@nest-mcp/server";
 import { z } from "zod/v4";
-import { Prompt, Resource, Tool, createMcpHandlerPassthroughMiddleware } from "../src/index.ts";
+import {
+	McpArgs,
+	McpAuthInfo,
+	McpPrincipal,
+	McpRequest,
+	McpSession,
+	McpUri,
+	Prompt,
+	Resource,
+	Tool,
+	createMcpHandlerPassthroughMiddleware,
+} from "../src/index.ts";
 import type {
+	AuthInfo,
+	McpDecoratedMethodDecorator,
+	McpDecoratedParameters,
 	McpHandlerInvocationInput,
 	McpHandlerInvocationOutputFor,
 	PromptMethodDecorator,
@@ -9,6 +23,8 @@ import type {
 	ReadResourceResult,
 	ResourceMethodDecorator,
 	ResourceOptions,
+	McpServerPrincipal,
+	ServerContext,
 	ToolMethodDecorator,
 	ToolOptions,
 } from "../src/index.ts";
@@ -94,3 +110,51 @@ class InvalidDecoratedHandlers {
 
 void ValidDecoratedHandlers;
 void InvalidDecoratedHandlers;
+
+/** With decorated parameters the method's own parameter types stand; its result is still checked. */
+class DecoratedParameterHandlers {
+	@Tool({ name: "decorated-greet", inputSchema, parameters: "decorated" })
+	greet(
+		@McpArgs("name") name: string,
+		@McpPrincipal() principal: McpServerPrincipal | undefined,
+		@McpAuthInfo() authInfo: Readonly<AuthInfo> | undefined,
+		@McpSession() session: McpSession,
+		@McpRequest() request: ServerContext,
+	) {
+		const who = principal?.subject ?? authInfo?.clientId ?? session.id ?? request.mcpReq.method;
+		return { content: [{ type: "text" as const, text: `${name}:${who}` }] };
+	}
+
+	@Resource({ name: "decorated-guide", uri: "docs://decorated", parameters: "decorated" })
+	guide(@McpUri() uri: URL | undefined) {
+		return { contents: [{ uri: uri?.href ?? "docs://decorated", text: "guide" }] };
+	}
+
+	@Prompt({ name: "decorated-summarize", argsSchema: inputSchema, parameters: "decorated" })
+	summarize(@McpArgs() input: { name: string }) {
+		return {
+			messages: [{ role: "user" as const, content: { type: "text" as const, text: input.name } }],
+		};
+	}
+
+	// @ts-expect-error A tool with decorated parameters must still return a tool result.
+	@Tool({ name: "decorated-wrong-result", parameters: "decorated" })
+	wrongResult(@McpArgs() input: object) {
+		return { contents: [{ uri: "docs://x", text: JSON.stringify(input) }] };
+	}
+
+	// @ts-expect-error Without the option a tool keeps the positional signature.
+	@Tool({ name: "positional-wrong-parameters", inputSchema })
+	wrongParameters(@McpArgs("name") name: number) {
+		return { content: [{ type: "text" as const, text: String(name) }] };
+	}
+}
+
+// @ts-expect-error The only value of the option is "decorated".
+Tool({ name: "positional-option", parameters: "positional" });
+
+export type DecoratedParameterApi = [
+	typeof DecoratedParameterHandlers,
+	McpDecoratedParameters,
+	McpDecoratedMethodDecorator<() => ReadResourceResult>,
+];

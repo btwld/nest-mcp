@@ -195,6 +195,81 @@ Each parameter reaches a pipe with `metadata.type === "custom"`, so a global `Va
 leaves them alone unless it sets `validateCustomDecorators`. The schema on the decorator remains
 the way to validate MCP input.
 
+## Parameter decorators
+
+A handler can take its input through parameter decorators instead of the positional layout. Add
+`parameters: "decorated"` to the options and decorate every parameter:
+
+```ts
+import { Injectable, ParseIntPipe } from "@nestjs/common";
+import { McpArgs, McpPrincipal, McpRequest, Tool } from "@nest-mcp/nestjs";
+import type { McpServerPrincipal, ServerContext } from "@nest-mcp/nestjs";
+import { z } from "zod/v4";
+
+const refundInput = z.object({ orderId: z.string(), cents: z.string() });
+
+@Injectable()
+export class RefundTools {
+	constructor(private readonly refunds: RefundService) {}
+
+	@Tool({ name: "orders.refund", inputSchema: refundInput, parameters: "decorated" })
+	async refund(
+		@McpArgs() input: z.output<typeof refundInput>,
+		@McpArgs("cents", ParseIntPipe) cents: number,
+		@McpPrincipal() principal: McpServerPrincipal | undefined,
+		@McpRequest() request: ServerContext,
+	) {
+		await this.refunds.refund(input.orderId, cents, principal?.subject, request.mcpReq.signal);
+		return { content: [{ type: "text" as const, text: `Refunded ${input.orderId}.` }] };
+	}
+}
+```
+
+| Decorator          | Binds                                                                            |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `@McpArgs()`       | The validated arguments: tool or prompt arguments, or a template's URI variables |
+| `@McpArgs("name")` | One argument by name                                                             |
+| `@McpUri()`        | The requested URI of a resource read, as a `URL`                                 |
+| `@McpPrincipal()`  | The token-free principal, or `undefined`                                         |
+| `@McpAuthInfo()`   | The verified access token of an HTTP call, or `undefined`                        |
+| `@McpSession()`    | The session, `{ id }`                                                            |
+| `@McpRequest()`    | The SDK `ServerContext`                                                          |
+
+They are built with Nest's `createParamDecorator()`, so pipes apply the way they do on a
+controller: `@McpArgs(SomePipe)` and `@McpArgs("name", SomePipe)` take pipe classes or instances,
+which run after the handler's global, class and method pipes. A pipe sees
+`metadata.type === "custom"`, `metadata.data` (the argument name, if any) and `metadata.metatype`.
+
+Your own decorators work the same way. Make them with Nest's factory and read the call from the
+execution context:
+
+```ts
+import { createParamDecorator, type ExecutionContext } from "@nestjs/common";
+import { McpExecutionContext } from "@nest-mcp/nestjs";
+
+export const Caller = createParamDecorator((_data: unknown, context: ExecutionContext) => {
+	const principal = McpExecutionContext.create(context).getPrincipal();
+	if (principal?.subject === undefined) throw new Error("An access token is required.");
+	return { id: principal.subject, clientId: principal.clientId };
+});
+```
+
+Rules, all checked at bootstrap with code `INVALID_HANDLER`:
+
+- Every server the handler targets must set `enhancers: true`: Nest's pipeline is what resolves
+  the parameters.
+- With `parameters: "decorated"` every parameter needs a decorator. A parameter without one would
+  receive `undefined`.
+- HTTP decorators (`@Body()`, `@Req()`, `@Headers()`...) are refused: an MCP call has no HTTP
+  request for them to read.
+- The MCP parameter decorators are refused on a handler that does not set
+  `parameters: "decorated"`.
+
+With the option, TypeScript checks only what the method returns; the parameter types are the
+method's own, as with any Nest parameter decorator. The decorated arguments were validated by the
+handler's schema, so `@McpArgs() input: z.output<typeof schema>` is accurate; a single argument's
+declared type is your statement, which a pipe can enforce.
+
 ## Handlers without a provider method
 
 Live registrations (`McpCapabilitiesService`), low-level contributors and the catalog's own tools

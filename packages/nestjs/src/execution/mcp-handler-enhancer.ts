@@ -1,9 +1,12 @@
 import { Injectable } from "@nestjs/common";
 import {
+	CUSTOM_ROUTE_ARGS_METADATA,
 	EXCEPTION_FILTERS_METADATA,
 	GUARDS_METADATA,
 	INTERCEPTORS_METADATA,
+	PARAMTYPES_METADATA,
 	PIPES_METADATA,
+	ROUTE_ARGS_METADATA,
 } from "@nestjs/common/constants";
 import { ApplicationConfig, ExternalContextCreator, ModulesContainer } from "@nestjs/core";
 import type { ParamsFactory } from "@nestjs/core";
@@ -24,8 +27,11 @@ export interface McpEnhancerTarget {
 	/** The provider class Nest registered for the instance. */
 	readonly metatype: object;
 	readonly methodName: string;
-	/** The handler's positional parameters, in order, as the SDK calls it. */
-	readonly parameters: readonly McpHandlerParameter[];
+	/**
+	 * The handler's positional parameters, in order, as the SDK calls it; `"decorated"` when
+	 * parameter decorators bind every one of them.
+	 */
+	readonly parameters: readonly McpHandlerParameter[] | "decorated";
 	/** `Class.method`, for error messages. */
 	readonly source: string;
 }
@@ -151,7 +157,11 @@ export class McpHandlerEnhancer {
 			);
 		}
 		this.#assertEnhancersResolvable(target, method);
-		definePositionalParameters(target);
+		if (target.parameters === "decorated") {
+			assertDecoratedParameters(target);
+			return this.#create(target.instance, method, target.methodName, ROUTE_ARGS_METADATA);
+		}
+		definePositionalParameters(target, target.parameters);
 		return this.#create(target.instance, method, target.methodName, POSITIONAL_PARAMETERS_METADATA);
 	}
 
@@ -233,10 +243,53 @@ export class McpHandlerEnhancer {
 	}
 }
 
-function definePositionalParameters(target: McpEnhancerTarget): void {
-	const metadata = positionalParameters(
-		target.parameters.map((parameter) => PARAMETER_TYPE[parameter]),
+/**
+ * With decorated parameters Nest passes `undefined` for a parameter no decorator binds, and for
+ * one bound by an HTTP decorator (`@Body()`, `@Req()`), since an MCP call has no HTTP request.
+ * Both are refused here, at bootstrap.
+ */
+function assertDecoratedParameters(target: McpEnhancerTarget): void {
+	const metadata: unknown = Reflect.getMetadata(
+		ROUTE_ARGS_METADATA,
+		target.instance.constructor,
+		target.methodName,
 	);
+	const bound = new Set<number>();
+	for (const key of typeof metadata === "object" && metadata !== null
+		? Object.keys(metadata)
+		: []) {
+		const index = Number(key.slice(key.lastIndexOf(":") + 1));
+		if (!key.includes(CUSTOM_ROUTE_ARGS_METADATA)) {
+			throw new McpModuleError(
+				"INVALID_HANDLER",
+				`Parameter ${String(index)} of MCP handler ${target.source} is bound by a decorator that reads an HTTP request. Use an MCP parameter decorator, or one made with createParamDecorator().`,
+			);
+		}
+		bound.add(index);
+	}
+	const declared: unknown = Reflect.getMetadata(
+		PARAMTYPES_METADATA,
+		target.instance,
+		target.methodName,
+	);
+	const count = Math.max(
+		Array.isArray(declared) ? declared.length : 0,
+		...[...bound].map((index) => index + 1),
+	);
+	for (let index = 0; index < count; index += 1) {
+		if (bound.has(index)) continue;
+		throw new McpModuleError(
+			"INVALID_HANDLER",
+			`Parameter ${String(index)} of MCP handler ${target.source} has no parameter decorator. With parameters: "decorated" every parameter needs one, such as @McpArgs() or @McpRequest().`,
+		);
+	}
+}
+
+function definePositionalParameters(
+	target: McpEnhancerTarget,
+	parameters: readonly McpHandlerParameter[],
+): void {
+	const metadata = positionalParameters(parameters.map((parameter) => PARAMETER_TYPE[parameter]));
 	// Nest reads parameter metadata from the class that declared the method, which a class
 	// decorator that wraps the class does not share with the registered class.
 	const prototype: unknown = Reflect.get(target.metatype, "prototype");

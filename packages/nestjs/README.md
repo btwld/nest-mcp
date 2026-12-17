@@ -567,6 +567,11 @@ McpModule.forRoot({
 });
 ```
 
+On such a server a handler may also take its input through parameter decorators (`@McpArgs()`,
+`@McpArgs("name", SomePipe)`, `@McpUri()`, `@McpPrincipal()`, `@McpAuthInfo()`, `@McpSession()`,
+`@McpRequest()`, or one made with Nest's `createParamDecorator()`) by adding
+`parameters: "decorated"` to its options.
+
 The option is off by default. Turning it on makes every global enhancer of the application run for
 MCP calls, so guards written for HTTP only must check `context.getType()` first. Enhancers run
 innermost: after `handlerAuthorization` and `handlerMiddleware`, around the handler. The order,
