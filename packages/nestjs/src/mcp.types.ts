@@ -209,6 +209,17 @@ export interface McpNestServerDefinition extends Omit<
 	readonly handlerMiddleware?: readonly McpProviderToken<McpHandlerMiddlewareProvider>[];
 	/** Payload-free lifecycle events for validated tool/resource/prompt invocations. */
 	readonly handlerLifecycleObserver?: McpProviderToken<McpHandlerLifecycleObserver>;
+	/**
+	 * Runs this server's handlers through Nest's enhancer pipeline: `@UseGuards`,
+	 * `@UseInterceptors`, `@UsePipes` and `@UseFilters` on a handler or its class, and the
+	 * application's global enhancers (`APP_GUARD` and friends), with an execution context whose
+	 * `getType()` is `"mcp"`. They run inside the handler pipeline, after `handlerAuthorization`
+	 * and `handlerMiddleware`. Defaults to false: handlers are plain method calls.
+	 *
+	 * Global enhancers written for HTTP then also run for MCP calls, so they must check
+	 * `context.getType()` first.
+	 */
+	readonly enhancers?: boolean;
 	/** Maximum duration of one per-request capability visibility wave. Defaults to 30 seconds. */
 	readonly handlerVisibilityTimeoutMs?: number;
 	/** Optional authorization-safe projection of the post-visibility tool catalog. */

@@ -528,6 +528,51 @@ HTTP exchange before official dispatch and do not run for stdio. Use them for ex
 concerns, not as the sole authorization seam for individual capabilities. A raw Node handler
 mounted beside Nest routes also does not automatically execute Nest guards or interceptors.
 
+## Nest guards, interceptors, pipes and filters
+
+Set `enhancers: true` on a server to run its handlers through Nest's enhancer pipeline. Method
+and class level `@UseGuards()`, `@UseInterceptors()`, `@UsePipes()` and `@UseFilters()` then apply
+to `@Tool()`, `@Resource()` and `@Prompt()` methods, and so do the application's global enhancers.
+
+```ts
+import { type CanActivate, type ExecutionContext, Injectable, UseGuards } from "@nestjs/common";
+import { McpExecutionContext, McpModule, Tool, type McpContextType } from "@nest-mcp/nestjs";
+
+@Injectable()
+class ArtifactWriteGuard implements CanActivate {
+	canActivate(context: ExecutionContext): boolean {
+		if (context.getType<McpContextType>() !== "mcp") return true;
+		const mcp = McpExecutionContext.create(context);
+		return mcp.getPrincipal()?.scopes.includes("artifacts:write") === true;
+	}
+}
+
+@Injectable()
+class ArtifactTools {
+	@Tool({ name: "artifact.archive" })
+	@UseGuards(ArtifactWriteGuard)
+	archive() {
+		return { content: [{ type: "text" as const, text: "Archived." }] };
+	}
+}
+
+McpModule.forRoot({
+	servers: [
+		{
+			name: "artifact",
+			serverInfo: { name: "artifact", version: "1.0.0" },
+			enhancers: true,
+		},
+	],
+});
+```
+
+The option is off by default. Turning it on makes every global enhancer of the application run for
+MCP calls, so guards written for HTTP only must check `context.getType()` first. Enhancers run
+innermost: after `handlerAuthorization` and `handlerMiddleware`, around the handler. The order,
+what guards, filters and pipes see, and the limits are in
+[Nest enhancers for MCP handlers](../../docs/nest-enhancers.md).
+
 ## Declarative Nest HTTP routes
 
 Declare `httpRoutes` on `McpModule.forRoot()` or `forRootAsync()` to serve a named runtime without

@@ -1,5 +1,7 @@
 import { Injectable, Scope } from "@nestjs/common";
 import { DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
+import { McpHandlerEnhancer, declaredEnhancers } from "../execution/mcp-handler-enhancer.ts";
+import type { McpEnhancedHandler, McpHandlerParameter } from "../execution/mcp-handler-enhancer.ts";
 import { McpModuleError } from "../mcp.errors.ts";
 import { MCP_HANDLER_METADATA, MCP_TARGETS_METADATA } from "../mcp.tokens.ts";
 import type { HandlerDefinition } from "../decorators/mcp-handler.decorators.ts";
@@ -14,6 +16,7 @@ export class McpHandlerExplorer {
 		private readonly metadataScanner: MetadataScanner,
 		private readonly reflector: Reflector,
 		private readonly registry: McpHandlerRegistry,
+		private readonly enhancer: McpHandlerEnhancer,
 	) {}
 
 	assertSingleRoot(): void {
@@ -67,14 +70,40 @@ export class McpHandlerExplorer {
 						`Decorated MCP handler ${metatype.name}.${methodName} is not callable.`,
 					);
 				}
+				const source = `${metatype.name}.${methodName}`;
+				let enhanced: McpEnhancedHandler | undefined;
 				this.registry.register(
 					withDefaultTargets(definition, classTargets),
 					(...arguments_: unknown[]) => Reflect.apply(method, instance, arguments_),
-					`${metatype.name}.${methodName}`,
+					source,
+					Object.freeze({
+						declared: declaredEnhancers(metatype, prototypeMethod),
+						enhanced: () =>
+							(enhanced ??= this.enhancer.enhance({
+								instance,
+								metatype,
+								methodName,
+								parameters: positionalParameters(definition),
+								source,
+							})),
+					}),
 				);
 			}
 		}
 	}
+}
+
+/** The parameters the SDK passes a handler of this definition, in order. */
+function positionalParameters(definition: HandlerDefinition): readonly McpHandlerParameter[] {
+	if (definition.kind === "tool") {
+		return definition.options.inputSchema === undefined ? ["context"] : ["arguments", "context"];
+	}
+	if (definition.kind === "prompt") {
+		return definition.options.argsSchema === undefined ? ["context"] : ["arguments", "context"];
+	}
+	return typeof definition.options.uri === "string"
+		? ["uri", "context"]
+		: ["uri", "arguments", "context"];
 }
 
 function withDefaultTargets(

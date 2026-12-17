@@ -32,6 +32,9 @@ export type {
 	ToolMethodDecorator,
 	ToolOptions,
 } from "./decorators/mcp-handler.decorators.ts";
+export { MCP_CONTEXT_TYPE, McpExecutionContext } from "./execution/mcp-execution-context.ts";
+export type { McpContextType, McpSession } from "./execution/mcp-execution-context.ts";
+export type { McpHandlerKind } from "./execution/mcp-handler-call.ts";
 export { McpHttpController, McpHttpControllerFor } from "./mcp-http.controller.ts";
 export type { McpHttpControllerClass } from "./mcp-http.controller.ts";
 export { mcpCorsOptions } from "./mcp-cors.ts";
@@ -157,6 +160,7 @@ export {
 	ResourceTemplate,
 } from "@nest-mcp/server";
 export type {
+	AuthInfo,
 	CacheHint,
 	CallToolResult,
 	CompletableSchema,

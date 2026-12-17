@@ -1,6 +1,7 @@
 import {
 	Inject,
 	Injectable,
+	Logger,
 	Optional,
 	type OnApplicationBootstrap,
 	type OnModuleDestroy,
@@ -40,6 +41,7 @@ import type {
 	McpServerRuntimeObserverProvider,
 } from "./mcp.types.ts";
 import { McpHandlerExplorer } from "./discovery/mcp-handler.explorer.ts";
+import { McpHandlerEnhancer } from "./execution/mcp-handler-enhancer.ts";
 import { McpHandlerRegistry } from "./discovery/mcp-handler.registry.ts";
 import { McpClientService } from "./client/mcp-client.service.ts";
 import {
@@ -52,6 +54,7 @@ import type { McpOAuthProxy } from "@nest-mcp/auth";
 
 @Injectable()
 export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestroy {
+	readonly #logger = new Logger("McpModule");
 	#ready = false;
 	readonly #gateways = new Map<string, McpGateway>();
 	readonly #httpComposers = new Map<string, (handler: McpFetchHandler) => McpFetchHandler>();
@@ -71,6 +74,7 @@ export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestro
 		/** Public live-capability service used by future request server builds. */
 		readonly capabilities: McpCapabilitiesService,
 		private readonly providers: McpProviderRegistry,
+		private readonly enhancer: McpHandlerEnhancer,
 	) {}
 
 	async onApplicationBootstrap(): Promise<void> {
@@ -117,6 +121,7 @@ export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestro
 				const {
 					catalogExposure,
 					contributors: contributorTokens,
+					enhancers,
 					gateway,
 					handlerAuthorization: handlerAuthorizationToken,
 					handlerLifecycleObserver: handlerLifecycleObserverToken,
@@ -279,8 +284,27 @@ export class McpRuntimeService implements OnApplicationBootstrap, OnModuleDestro
 						`MCP gateway server "${definition.name}" must be dedicated and cannot also host decorated or contributed capabilities.`,
 					);
 				}
+				if (enhancers !== undefined && typeof enhancers !== "boolean") {
+					throw new McpModuleError(
+						"INVALID_OPTIONS",
+						`MCP server "${definition.name}" enhancers must be a boolean.`,
+					);
+				}
+				if (enhancers === true) {
+					this.enhancer.assertGlobalEnhancersApply(definition.name);
+					this.handlerRegistry.prepareEnhancedHandlers(definition.name);
+				} else {
+					for (const { source, declared } of this.handlerRegistry.declaredEnhancers(
+						definition.name,
+					)) {
+						this.#logger.warn(
+							`MCP handler ${source} declares Nest enhancers (${declared.join(", ")}) that do not run on server "${definition.name}". Set enhancers: true on the server to apply them.`,
+						);
+					}
+				}
 				const discovered = this.handlerRegistry.asServerFeature({
 					serverName: definition.name,
+					...(enhancers === true ? { enhancers: this.enhancer } : {}),
 					...(resolvedCatalogExposure === undefined
 						? {}
 						: { catalogExposure: resolvedCatalogExposure }),
