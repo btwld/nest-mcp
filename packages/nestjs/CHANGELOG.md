@@ -1,5 +1,55 @@
 # @nest-mcp/nestjs
 
+## 2.6.0
+
+### Minor Changes
+
+- 5d04818: Authorize resource subscriptions, and give the Events extension hooks for the caller check, argument validation and subscription matching.
+
+  - `McpServerDefinition.resourceSubscriptionAuthorization` (a provider token on a Nest server definition) decides which resource URIs a `subscriptions/listen` request may subscribe to, before the stream opens. A denial, a thrown error or a malformed decision answers HTTP 403 with a JSON-RPC error and reports a `request:rejected` runtime event. Without the option nothing changes: every listen is served.
+  - `createMcpEventsFeature({ authorize })` runs before the provider for `events/list`, `events/poll`, `events/subscribe` and `events/unsubscribe`, and before every read of an `events/stream`, so a caller whose access is withdrawn receives `terminated`.
+  - `createMcpEventsFeature({ argumentsSchema })` validates a subscription's arguments with a Standard Schema; a failure is `InvalidParams` with the issues, and the provider, the webhook registry, `authorize` and `matches` receive the schema's output. Webhook subscription ids stay derived from the arguments as sent.
+  - `createMcpEventsFeature({ matches })` leaves out of polls and streams the occurrences that do not belong to a subscription; `mcpEventMatchesArguments` compares arguments with the occurrence's `data`.
+
+  New type exports: `McpResourceSubscriptionAuthorizationPolicy`, `McpResourceSubscriptionInput`, `McpEventsAuthorizationRequest`.
+
+- c5f82a5: Add parameter decorators for MCP handlers: `@McpArgs()`, `@McpUri()`, `@McpPrincipal()`, `@McpAuthInfo()`, `@McpSession()` and `@McpRequest()`.
+
+  A `@Tool()`, `@Resource()` or `@Prompt()` method opts in with `parameters: "decorated"` in its options and decorates every parameter. `@McpArgs()` binds the validated arguments and `@McpArgs("name")` one of them; both take pipes (`@McpArgs("count", ParseIntPipe)`), because the decorators are built with Nest's `createParamDecorator()`. Decorators an application makes with that factory work too, reading the call through `McpExecutionContext.create(context)`.
+
+  Handlers with decorated parameters need `enhancers: true` on every server they target. A missing decorator, an HTTP decorator such as `@Body()`, an MCP parameter decorator without the option, and a server without enhancers all fail at bootstrap with `McpModuleError` code `INVALID_HANDLER`. Positional handlers are unchanged.
+
+  `McpSession` is now both the session type and the decorator. New type exports: `McpDecoratedParameters`, `McpDecoratedMethodDecorator`.
+
+- 97b45ef: Run MCP handlers through Nest's guards, interceptors, pipes and exception filters, and read the call from them with `McpExecutionContext`.
+
+  A server definition takes `enhancers: true`. Its `@Tool()`, `@Resource()` and `@Prompt()` methods then run through Nest's own enhancer pipeline, so `@UseGuards()`, `@UseInterceptors()`, `@UsePipes()` and `@UseFilters()` on the method or its class apply, and so do the application's global enhancers (`APP_GUARD`, `APP_INTERCEPTOR`, `APP_PIPE`, `APP_FILTER`). They run innermost, after `handlerAuthorization` and `handlerMiddleware`. Live registrations and the catalog's own tools run through the global enhancers only.
+
+  While an enhancer runs for an MCP handler, `context.getType()` is `"mcp"`. `McpExecutionContext.create(context)` gives `getKind()`, `getName()`, `getServerName()`, `getArguments()`, `getUri()`, `getRequest()`, `getAuthInfo()`, `getPrincipal()` and `getSession()`, and works with the `ArgumentsHost` an exception filter receives. New exports: `McpExecutionContext`, `MCP_CONTEXT_TYPE`, and the types `McpContextType`, `McpHandlerKind`, `McpSession` and `AuthInfo`.
+
+  The option is off by default and nothing changes without it, except that a handler which declares Nest enhancers on a server that leaves it off now gets a warning at bootstrap, because those enhancers do not run. Two things to know before turning it on:
+
+  - Every global enhancer of the application starts to run for MCP calls. One written for HTTP only must return early unless `context.getType() === "http"`.
+  - Request- and transient-scoped global enhancers cannot apply to an MCP call; a server that enables enhancers in such an application fails at bootstrap with `McpModuleError` code `INVALID_SCOPE` rather than skip them.
+
+- ccc8a7a: Let a tool return a value, authorize each tool on its own, and answer a refused tool call with a tool result.
+
+  - `@Tool({ ..., result: "value" })` lets the method return any value. What leaves the handler (or, with `enhancers: true`, Nest's interceptors and filters) is converted with the new `toMcpToolResult()` unless it already is a tool result: an object becomes its JSON as text plus `structuredContent`, other JSON values text only, a string itself. `toMcpToolResult()` is exported for live registrations and handlers that build their result themselves.
+  - `ToolOptions.authorize`, on `@Tool()` and `registerTool()`, decides one call from its validated arguments, the principal and the request. It runs right after `handlerAuthorization` and before handler middleware, Nest enhancers and the handler, and fails closed.
+  - `denyMcpToolCall(answer)` is a denial that answers the call with a tool result (`isError: true`, your text or content) instead of the fixed "MCP operation authorization was denied." error. A tool's `authorize` and the server's `handlerAuthorization` policy may both return it; lifecycle observers still record a denial. For resources and prompts it is an ordinary denial.
+
+  New type exports: `McpToolAuthorizationCall`, `McpToolCallDenial`, `McpToolValueResult`. Nothing changes for tools that use none of this.
+
+### Patch Changes
+
+- Updated dependencies [5d04818]
+  - @nest-mcp/server@2.6.0
+  - @nest-mcp/auth@2.6.0
+  - @nest-mcp/client@2.6.0
+  - @nest-mcp/core@2.6.0
+  - @nest-mcp/gateway@2.6.0
+  - @nest-mcp/manager@2.6.0
+
 ## 2.5.0
 
 ### Patch Changes

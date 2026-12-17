@@ -1,5 +1,11 @@
 # @nest-mcp/observability
 
+## 2.6.0
+
+### Patch Changes
+
+- @nest-mcp/core@2.6.0
+
 ## 2.5.0
 
 ### Patch Changes
