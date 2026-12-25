@@ -20,12 +20,14 @@ const BROTLI = {
  */
 export function decodedBody(response: IncomingMessage, signal: AbortSignal | undefined): Readable {
 	const decoder = createDecoder(response.headers["content-encoding"]);
-	if (decoder === undefined) return response;
-	// The request's signal ends only the connection, which may be done while decoding is not.
-	if (signal !== undefined) addAbortSignal(signal, decoder);
+	const content = decoder ?? response;
+	// The signal must end the body as well as the request. The connection may be done while decoding
+	// is not. And aborting a request whose last bytes are being read makes Node report the abort on a
+	// socket nobody listens to any more, which ends the process.
+	if (signal !== undefined) addAbortSignal(signal, content);
 	// A failure destroys both streams, and the decoder's reader receives the error.
-	pipeline(response, decoder, () => undefined);
-	return decoder;
+	if (decoder !== undefined) pipeline(response, decoder, () => undefined);
+	return content;
 }
 
 function createDecoder(encoding: string | undefined): Transform | undefined {
