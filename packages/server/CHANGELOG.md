@@ -1,5 +1,11 @@
 # @nest-mcp/server
 
+## 2.6.1
+
+### Patch Changes
+
+- @nest-mcp/core@2.6.1
+
 ## 2.6.0
 
 ### Minor Changes

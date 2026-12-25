@@ -1,5 +1,7 @@
 # @nest-mcp/conformance
 
+## 2.6.1
+
 ## 2.6.0
 
 ## 2.5.0

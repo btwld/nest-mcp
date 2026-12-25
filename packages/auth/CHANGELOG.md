@@ -1,5 +1,21 @@
 # @nest-mcp/auth
 
+## 2.6.1
+
+### Patch Changes
+
+- ce5259d: Make the guarded transports handle protocol switches and compressed responses.
+
+  - A server that answers `101 Switching Protocols` now fails the request with reason `network`. The request never settled before, even after its signal was aborted or its timeout passed.
+  - A body compressed with one of `gzip`, `deflate` or `br` is decoded, although the transports ask for `identity`. Byte limits count the decoded bytes. A caller that decoded such a body itself must stop doing so.
+  - `createSsrfGuardedFetch` and `createStreamingSsrfGuardedFetch` send the user agent `nest-mcp-auth` when the caller sets none, as the document fetcher already did.
+  - `createStreamingSsrfGuardedFetch` accepts `maxSockets`, the number of connections open at once to one host. The default stays 16.
+  - Aborting a request to `createStreamingSsrfGuardedFetch` while its body is still arriving fails the read with reason `timeout`. An abort just after the response arrived could give an empty body instead, and one during an uncompressed body reported `network`.
+
+- f3e9268: Add `McpOAuthGrantReader`, which lists a subject's live grants from the issuer and the token store alone, so a process that only checks grants needs none of the proxy's signing keys or secrets.
+- @nest-mcp/core@2.6.1
+  - @nest-mcp/server@2.6.1
+
 ## 2.6.0
 
 ### Patch Changes
