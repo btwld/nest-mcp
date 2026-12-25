@@ -93,7 +93,7 @@ went wrong:
 
 `createSsrfGuardedFetch` and `createStreamingSsrfGuardedFetch` never follow a redirect and reject a
 3xx with `redirect`. `createNodeDocumentFetcher` returns the 3xx status to its caller instead; the
-CIMD resolver turns it into `redirect-not-allowed`. Reasons may be added in a minor release, so keep
+CIMD resolver turns it into `redirect-not-allowed`. Reasons may be added in any release, so keep
 a default branch when switching over `McpDocumentFetchFailure`.
 
 ```ts
