@@ -8,7 +8,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { RequestOptions as HttpsRequestOptions } from "node:https";
 import { isIP } from "node:net";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { decodedBody } from "./decoded-body.ts";
 import {
 	createGuardedAgents,
@@ -560,32 +560,31 @@ function createGuardedResponseBody(
 	request: ClientRequest,
 	limits: StreamLimits & { readonly eventStream: boolean },
 ): ReadableStream<Uint8Array> {
-	// oxlint-disable-next-line typescript/no-unsafe-type-assertion
-	const source = Readable.toWeb(content) as unknown as ReadableStream<Uint8Array>;
-	const reader = source.getReader();
+	// Not `Readable.toWeb`: destroying a decoder while it hands over a chunk makes that adapter throw
+	// from an event handler, which no caller can catch.
+	const chunks: AsyncIterator<Uint8Array> = content[Symbol.asyncIterator]();
+	// A failure before the first read is kept for that read instead of being thrown.
+	content.on("error", () => undefined);
 	const budget: SseEventBudget = { bytes: 0, lineHasBytes: false, afterCarriageReturn: false };
 	let total = 0;
-	const tearDown = (cause: unknown): void => {
-		void reader.cancel(cause).catch(() => undefined);
+	const tearDown = (): void => {
+		content.destroy();
 		request.destroy();
 	};
 
 	return new ReadableStream<Uint8Array>({
-		cancel: async (reason: unknown) => {
-			request.destroy();
-			await reader.cancel(reason).catch(() => undefined);
-		},
+		cancel: tearDown,
 		pull: async (controller) => {
-			let result: ReadableStreamReadResult<Uint8Array>;
+			let result: IteratorResult<Uint8Array>;
 			try {
-				result = await readWithinIdleWindow(reader, limits.idleTimeoutMs);
+				result = await readWithinIdleWindow(chunks, limits.idleTimeoutMs);
 			} catch (cause) {
 				const error = toStreamError(cause);
-				tearDown(error);
+				tearDown();
 				controller.error(error);
 				return;
 			}
-			if (result.done) {
+			if (result.done === true) {
 				controller.close();
 				return;
 			}
@@ -601,27 +600,28 @@ function createGuardedResponseBody(
 				}
 			} catch (cause) {
 				const error = toStreamError(cause);
-				tearDown(error);
+				tearDown();
 				controller.error(error);
 				return;
 			}
-			controller.enqueue(chunk);
+			// A copy: Node may keep other data in the memory behind a `Buffer`.
+			controller.enqueue(new Uint8Array(chunk));
 		},
 	});
 }
 
 function readWithinIdleWindow(
-	reader: ReadableStreamDefaultReader<Uint8Array>,
+	chunks: AsyncIterator<Uint8Array>,
 	idleTimeoutMs: number,
-): Promise<ReadableStreamReadResult<Uint8Array>> {
-	if (idleTimeoutMs <= 0) return reader.read();
-	return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+): Promise<IteratorResult<Uint8Array>> {
+	if (idleTimeoutMs <= 0) return chunks.next();
+	return new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
 		const timer = setTimeout(() => {
 			reject(new McpDocumentFetchError("timeout", "Streamed response went idle."));
 		}, idleTimeoutMs);
 		// The socket already holds the event loop open while bytes are expected.
 		timer.unref();
-		reader.read().then(
+		chunks.next().then(
 			(result) => {
 				clearTimeout(timer);
 				resolve(result);
