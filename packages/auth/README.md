@@ -261,6 +261,14 @@ const grants = await proxy.listGrants(user.subject);
 const revoked = await proxy.revokeGrant(grants[0].grantId, { subject: user.subject }); // true
 ```
 
+A process that only checks grants, such as an event delivery worker, needs neither the proxy nor its
+keys. `McpOAuthGrantReader` returns the same list from the issuer and the store:
+
+```ts
+const reader = new McpOAuthGrantReader({ issuer: "https://mcp.example.com", tokenStore });
+const grants = await reader.listGrants(user.subject);
+```
+
 ## NestJS
 
 The `@nest-mcp/nestjs` adapter consumes this package through the per-server `oauth` option group

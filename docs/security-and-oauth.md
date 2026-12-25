@@ -378,6 +378,11 @@ store has it; a distributed adapter maps it onto a Redis set per tag or an index
 written before the index existed are not listed until they are re-written, and revoking still works
 for them by id.
 
+A process that only needs to know which grants a subject has, such as a worker that delivers events on
+a client's behalf, reads them with `McpOAuthGrantReader`. It takes the proxy's `issuer` and a token
+store it only reads (`get` and `listByIndex`), and needs none of the proxy's signing keys or secrets,
+so a compromise of that process cannot mint tokens. A revoked or expired grant is not listed.
+
 The consent page's CSP lists the consent post's redirect targets (the sign-in page or upstream
 authorization endpoint, and the client's redirect URI) in `form-action`, because browsers apply that
 directive to redirects after a form submission. A custom consent renderer receives them as
