@@ -9,10 +9,12 @@ import { request as httpsRequest } from "node:https";
 import type { RequestOptions as HttpsRequestOptions } from "node:https";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
+import { decodedBody } from "./decoded-body.ts";
 import {
 	createGuardedAgents,
 	createGuardedHostPolicy,
 	defaultGuardedLookup,
+	failOnProtocolSwitch,
 	guardedLookup,
 	McpDocumentFetchError,
 	normalizeGuardedHost,
@@ -41,6 +43,11 @@ export interface McpStreamingSsrfGuardedFetchOptions extends McpGuardedHostPolic
 	readonly maxResponseBytes?: number;
 	/** Per-event cap for `text/event-stream`; the counter resets on a blank line. */
 	readonly maxSseEventBytes?: number;
+	/**
+	 * Connections open at once to one host (default 16); more requests wait for a free one. An open
+	 * `text/event-stream` holds a connection for as long as it lives.
+	 */
+	readonly maxSockets?: number;
 }
 
 /** Total-body fence for non-SSE responses (4 MiB). */
@@ -50,6 +57,7 @@ export const MCP_STREAM_MAX_SSE_EVENT_BYTES = 1_024 * 1_024;
 /** Bytes must keep arriving this often once the body is being read (5 minutes). */
 export const MCP_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
+const DEFAULT_MAX_SOCKETS = 16;
 const MAX_DNS_ANSWERS = 16;
 const CARRIAGE_RETURN = 13;
 const LINE_FEED = 10;
@@ -85,7 +93,7 @@ export function createStreamingSsrfGuardedFetch(
 	// that ride alongside it must not renegotiate TLS per message.
 	const agents = createGuardedAgents({
 		keepAlive: true,
-		maxSockets: 16,
+		maxSockets: options?.maxSockets ?? DEFAULT_MAX_SOCKETS,
 		timeout: limits.idleTimeoutMs,
 	});
 
@@ -408,7 +416,7 @@ async function stageStreamingRequest(
 	return { headers, body: buffer };
 }
 
-/** Byte caps are only meaningful over an undecoded body, so identity is forced. */
+/** Asks for a body that needs no decoding; `decodedBody` handles a server that compresses anyway. */
 function withIdentityEncoding(headers: Record<string, string>): Record<string, string> {
 	return { ...headers, "accept-encoding": "identity" };
 }
@@ -454,6 +462,7 @@ function sendGuardedStreamingRequest(context: {
 			request.destroy(new McpDocumentFetchError("timeout", "Streaming request timed out."));
 		});
 		request.on("error", fail);
+		failOnProtocolSwitch(request, fail);
 		request.on("response", (response) => {
 			const status = response.statusCode ?? 0;
 			// `node:http` never follows redirects, which is `redirect: "manual"`
@@ -502,7 +511,10 @@ function sendGuardedStreamingRequest(context: {
 				buildGuardedResponse(url, status, response.statusMessage, headers, {
 					body: nullBody
 						? null
-						: createGuardedResponseBody(response, request, { ...limits, eventStream }),
+						: createGuardedResponseBody(decodedBody(response, context.signal), request, {
+								...limits,
+								eventStream,
+							}),
 				}),
 			);
 		});
@@ -538,18 +550,18 @@ interface SseEventBudget {
 }
 
 /**
- * Wraps the Node response in a web stream that meters every chunk. Ordinary
+ * Wraps the response's content in a web stream that meters every chunk. Ordinary
  * bodies run against a total; `text/event-stream` runs against a per-event
  * budget that resets at each blank line, because a healthy MCP session streams
  * for as long as it lives and a total would eventually kill it.
  */
 function createGuardedResponseBody(
-	response: IncomingMessage,
+	content: Readable,
 	request: ClientRequest,
 	limits: StreamLimits & { readonly eventStream: boolean },
 ): ReadableStream<Uint8Array> {
 	// oxlint-disable-next-line typescript/no-unsafe-type-assertion
-	const source = Readable.toWeb(response) as unknown as ReadableStream<Uint8Array>;
+	const source = Readable.toWeb(content) as unknown as ReadableStream<Uint8Array>;
 	const reader = source.getReader();
 	const budget: SseEventBudget = { bytes: 0, lineHasBytes: false, afterCarriageReturn: false };
 	let total = 0;
