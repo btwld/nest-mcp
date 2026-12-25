@@ -75,6 +75,11 @@ behavior — https only, any host outside the blocked ranges):
   (127.0.0.0/8 or `::1`); a mixed answer set still fails, `https:` keeps blocking loopback, and
   `::ffff:127.0.0.1` is deliberately not loopback. `isLoopbackAddress` is exported.
 
+All three ask for an uncompressed response (`accept-encoding: identity`). A server that compresses
+anyway has its body decoded if it used one of `gzip`, `deflate` (in the zlib format) or `br`, and
+every byte limit counts the decoded bytes. A body in any other encoding, or in several, is returned
+as it is. Requests carry the user agent `nest-mcp-auth` unless the caller sets one.
+
 ### Failure reasons
 
 A guarded transport that refuses or fails a request throws `McpDocumentFetchError` (exported from
@@ -133,6 +138,9 @@ rejected with reason `redirect`, never followed), and hands back a live body:
   (CR/LF/CRLF framing, reset at each blank line) with no total cap, so a healthy session can stream
   for as long as it lives.
 - `idleTimeoutMs` (default 5 minutes) bounds the gap between bytes while the body is being read.
+- `maxSockets` (default 16) is how many connections may be open at once to one host; more requests
+  wait for a free one. An open event stream holds its connection, so raise this for a fetch that many
+  sessions with the same server share.
 
 Any violation errors the stream and destroys the connection. Requests may carry the body shapes the
 transport and the OAuth helpers send — a JSON string, `URLSearchParams`, raw bytes, `Blob`,

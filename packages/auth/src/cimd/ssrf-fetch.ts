@@ -1,8 +1,10 @@
 import { lookup as dnsLookup } from "node:dns";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import type { ClientRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import type { RequestOptions as HttpsRequestOptions } from "node:https";
 import { isIP, isIPv4 } from "node:net";
+import { decodedBody } from "./decoded-body.ts";
 
 export interface McpDocumentFetchOptions {
 	readonly maxBytes: number;
@@ -318,17 +320,18 @@ function fetchOnce(
 			const cacheControl = headerValue(response.headers["cache-control"]);
 			const chunks: Buffer[] = [];
 			let total = 0;
-			response.on("data", (chunk: Buffer) => {
+			const content = decodedBody(response, transport.signal);
+			content.on("data", (chunk: Buffer) => {
 				total += chunk.byteLength;
 				if (total > options.maxBytes) {
-					response.destroy();
+					content.destroy();
 					request.destroy();
 					fail(new McpDocumentFetchError("too-large", "Document exceeds the byte limit."));
 					return;
 				}
 				chunks.push(chunk);
 			});
-			response.on("end", () => {
+			content.on("end", () => {
 				succeed({
 					status,
 					contentType,
@@ -336,8 +339,9 @@ function fetchOnce(
 					body: Buffer.concat(chunks).toString("utf8"),
 				});
 			});
-			response.on("error", fail);
+			content.on("error", fail);
 		});
+		failOnProtocolSwitch(request, fail);
 		request.on("timeout", () => {
 			request.destroy(new McpDocumentFetchError("timeout", "Document fetch timed out."));
 		});
@@ -438,17 +442,18 @@ export function createSsrfGuardedFetch(options?: McpSsrfGuardedFetchOptions): Mc
 				}
 				const chunks: Buffer[] = [];
 				let total = 0;
-				response.on("data", (chunk: Buffer) => {
+				const content = decodedBody(response, signal);
+				content.on("data", (chunk: Buffer) => {
 					total += chunk.byteLength;
 					if (total > maxResponseBytes) {
-						response.destroy();
+						content.destroy();
 						request.destroy();
 						fail(new McpDocumentFetchError("too-large", "OAuth response exceeds the byte limit."));
 						return;
 					}
 					chunks.push(chunk);
 				});
-				response.on("end", () => {
+				content.on("end", () => {
 					if (settled) return;
 					if (status < 200 || status > 599) {
 						fail(new McpDocumentFetchError("network", "Upstream returned an invalid status."));
@@ -466,8 +471,9 @@ export function createSsrfGuardedFetch(options?: McpSsrfGuardedFetchOptions): Mc
 						new Response(nullBody ? null : Buffer.concat(chunks), { status, headers }),
 					);
 				});
-				response.on("error", fail);
+				content.on("error", fail);
 			});
+			failOnProtocolSwitch(request, fail);
 			request.on("timeout", () => {
 				request.destroy(new McpDocumentFetchError("timeout", "OAuth request timed out."));
 			});
@@ -504,7 +510,7 @@ export function normalizeGuardedRequest(
 }
 
 function normalizeHeaders(host: string, headers: HeadersInit | undefined): Record<string, string> {
-	const outgoing: Record<string, string> = { host };
+	const outgoing: Record<string, string> = { host, "user-agent": USER_AGENT };
 	if (headers === undefined) return outgoing;
 	// Headers, [name,value][] and Record all iterate uniformly through `new Headers`.
 	new Headers(headers).forEach((value, name) => {
@@ -524,6 +530,21 @@ function normalizeBody(body: BodyInit | null | undefined): Buffer | undefined {
 		"network",
 		"Unsupported request body type for the guarded fetch.",
 	);
+}
+
+/**
+ * Fails a request the server answered with `101 Switching Protocols`. No guarded transport asks for
+ * another protocol, and without a listener Node closes the connection and reports nothing, so the
+ * request would never settle.
+ */
+export function failOnProtocolSwitch(
+	request: ClientRequest,
+	fail: (error: McpDocumentFetchError) => void,
+): void {
+	request.on("upgrade", (_response, socket) => {
+		socket.destroy();
+		fail(new McpDocumentFetchError("network", "Upstream switched protocols."));
+	});
 }
 
 export type McpGuardedLookupHook = (
