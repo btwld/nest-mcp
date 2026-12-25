@@ -24,6 +24,8 @@ import type {
 	McpDeviceAuthorizationIssued,
 	McpDeviceAuthorizationProvider,
 } from "./device-authorization.ts";
+import { DEFAULT_GRANT_SECONDS, grantExpiry, McpOAuthGrantReader } from "./grant-reader.ts";
+import type { McpOAuthGrantSummary } from "./grant-reader.ts";
 import { McpHostSignInError } from "./host-sign-in.ts";
 import type {
 	McpHostSignInCompletion,
@@ -113,25 +115,6 @@ export type McpUpstreamSubjectResolver = (
 	readonly tenantId?: string;
 };
 
-/** A live grant, as {@link McpOAuthProxy.listGrants} returns it. Never carries token material. */
-export interface McpOAuthGrantSummary {
-	readonly grantId: string;
-	readonly clientId: string;
-	/** The client name shown on the consent screen; absent for grants made before it was recorded. */
-	readonly clientName?: string;
-	/** The access-token subject (`sub`). */
-	readonly subject: string;
-	readonly tenantId?: string;
-	readonly resource: string;
-	readonly scope: readonly string[];
-	/** When the user approved the client (epoch ms). */
-	readonly createdAt: number;
-	/** When the grant ends unless revoked first (epoch ms). */
-	readonly expiresAt: number;
-	/** When tokens were last issued for the grant (code exchange or refresh), epoch ms. */
-	readonly lastUsedAt?: number;
-}
-
 /** Options of {@link McpOAuthProxy.revokeGrant}. */
 export interface McpOAuthRevokeGrantOptions {
 	/** Revoke only if the grant belongs to this subject (`sub`); otherwise it is left alone. */
@@ -175,7 +158,7 @@ const DEFAULT_TTL = {
 	authorizationRequestSeconds: 600,
 	authorizationCodeSeconds: 60,
 	refreshTokenSeconds: 2_592_000,
-	grantSeconds: 2_592_000,
+	grantSeconds: DEFAULT_GRANT_SECONDS,
 	accessTokenSeconds: 900,
 } as const;
 
@@ -308,7 +291,7 @@ export class McpOAuthProxy {
 	}
 
 	#grantExpiry(grant: McpGrantRecord): number {
-		return grant.expiresAt ?? grant.createdAt + this.#ttl.grantSeconds * 1_000;
+		return grantExpiry(grant, this.#ttl.grantSeconds);
 	}
 
 	/**
@@ -318,43 +301,20 @@ export class McpOAuthProxy {
 	 * written before the index existed are not listed. Store faults propagate.
 	 */
 	async listGrants(subject: string): Promise<readonly McpOAuthGrantSummary[]> {
-		if (!isMcpOAuthIndexedStore(this.#tokenStore)) {
+		const tokenStore = this.#tokenStore;
+		if (!isMcpOAuthIndexedStore(tokenStore)) {
 			throw new McpOAuthConfigError(
 				"INVALID_OPTIONS",
 				"Listing grants requires a token store that implements listByIndex (McpOAuthIndexedStore).",
 			);
 		}
-		const prefix = recordKey(this.#issuerFp, "grant", "");
-		const entries = await this.#tokenStore.listByIndex(grantIndexTag(this.#issuerFp, subject));
-		const grants = entries
-			.filter((entry) => entry.key.startsWith(prefix))
-			.map((entry) => decodeRecord<McpGrantRecord>(entry.value))
-			.filter(
-				(grant): grant is McpGrantRecord =>
-					grant !== undefined &&
-					grant.subject === subject &&
-					this.#grantExpiry(grant) > this.#now(),
-			);
-		const summaries = await Promise.all(
-			grants.map(async (grant) => {
-				const used = decodeRecord<McpGrantUsedRecord>(
-					await this.#tokenStore.get(recordKey(this.#issuerFp, "grant-used", grant.grantId)),
-				);
-				return Object.freeze({
-					grantId: grant.grantId,
-					clientId: grant.clientId,
-					...(grant.clientName === undefined ? {} : { clientName: grant.clientName }),
-					subject: grant.subject,
-					...(grant.tenantId === undefined ? {} : { tenantId: grant.tenantId }),
-					resource: grant.resource,
-					scope: Object.freeze([...grant.scope]),
-					createdAt: grant.createdAt,
-					expiresAt: this.#grantExpiry(grant),
-					...(typeof used?.at === "number" ? { lastUsedAt: used.at } : {}),
-				} satisfies McpOAuthGrantSummary);
-			}),
-		);
-		return summaries.toSorted((a, b) => b.createdAt - a.createdAt);
+		const reader = new McpOAuthGrantReader({
+			issuer: this.#issuer,
+			tokenStore,
+			grantSeconds: this.#ttl.grantSeconds,
+			now: this.#now,
+		});
+		return reader.listGrants(subject);
 	}
 
 	/**

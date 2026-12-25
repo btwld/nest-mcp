@@ -5,6 +5,7 @@ import {
 	hashClientSecret,
 	McpMemoryOAuthStore,
 	McpOAuthConfigError,
+	McpOAuthGrantReader,
 	McpOAuthProxy,
 	McpOAuthSecretKeyring,
 } from "../src/index.ts";
@@ -326,6 +327,43 @@ describe("McpOAuthProxy grant listing and revocation by subject", () => {
 	let harness: Harness;
 	beforeEach(() => {
 		harness = createHarness();
+	});
+
+	it("lists the same grants through a reader that has only the issuer and a readable store", async () => {
+		const store = new McpMemoryOAuthStore({ now: () => harness.now });
+		harness = createHarness(() => store);
+		await signIn(harness, "user-1", "client-1", "notes:read");
+		const tokens = await signIn(harness, "user-1", "client-2", "notes:read notes:write");
+		await signIn(harness, "user-2");
+		const reader = new McpOAuthGrantReader({
+			issuer: ISSUER,
+			tokenStore: {
+				get: (key) => store.get(key),
+				listByIndex: (index) => store.listByIndex(index),
+			},
+			now: () => harness.now,
+		});
+		expect(await reader.listGrants("user-1")).toHaveLength(2);
+		expect(await reader.listGrants("user-1")).toEqual(await harness.proxy.listGrants("user-1"));
+
+		await revoke(harness, { token: tokens.refresh_token, client_id: "client-2" });
+		expect((await reader.listGrants("user-1")).map((grant) => grant.clientId)).toEqual([
+			"client-1",
+		]);
+		harness.now += 86_400_001;
+		expect(await reader.listGrants("user-1")).toEqual([]);
+	});
+
+	it("reads only the grants of its own issuer", async () => {
+		const store = new McpMemoryOAuthStore({ now: () => harness.now });
+		harness = createHarness(() => store);
+		await signIn(harness, "user-1");
+		const options = { tokenStore: store, now: () => harness.now };
+		const other = new McpOAuthGrantReader({ issuer: "https://other.example.com", ...options });
+		expect(await other.listGrants("user-1")).toEqual([]);
+		// The proxy drops a trailing slash from its issuer, and so does the reader.
+		const slashed = new McpOAuthGrantReader({ issuer: `${ISSUER}/`, ...options });
+		expect(await slashed.listGrants("user-1")).toHaveLength(1);
 	});
 
 	it("lists a subject's live grants, newest first, without token material", async () => {

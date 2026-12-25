@@ -51,9 +51,10 @@ export type {
 	McpUpstreamPresetInput,
 } from "./providers/index.ts";
 export { hashClientSecret, verifyClientSecret } from "./proxy/client-secret.ts";
+export { McpOAuthGrantReader } from "./proxy/grant-reader.ts";
+export type { McpOAuthGrantReaderOptions, McpOAuthGrantSummary } from "./proxy/grant-reader.ts";
 export { McpOAuthProxy } from "./proxy/mcp-oauth-proxy.ts";
 export type {
-	McpOAuthGrantSummary,
 	McpOAuthProxyOptions,
 	McpOAuthProxyTtl,
 	McpOAuthRevokeGrantOptions,
