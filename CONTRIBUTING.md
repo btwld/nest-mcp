@@ -80,7 +80,7 @@ Add a Changeset for every publishable change:
 pnpm changeset
 ```
 
-The ten packages release as one fixed group: every release publishes all of them at the same version. Choose the smallest semver impact that accurately describes the public change and explain migration requirements in the summary.
+The ten packages release as one fixed group: every release publishes all of them at the same version, and the largest bump among the pending Changesets decides it. Use `patch`, for a compatible addition to the public API too: releases stay on the current minor line. A `minor` or `major` is a maintainer's decision, so ask before adding one. Explain migration requirements in the summary.
 
 ## Releasing
 
